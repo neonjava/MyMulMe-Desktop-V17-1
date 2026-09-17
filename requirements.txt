@@ -13,6 +13,13 @@ numpy==1.26.4
 opencv-python-headless==4.11.0.86
 psutil==6.1.1
 
+# Web Application stack
+fastapi>=0.110.0
+uvicorn>=0.28.0
+python-multipart>=0.0.9
+aiofiles>=23.2.0
+
+
 # Jina CLIP v2 stack (model and remote-code commits are pinned in config.py)
 transformers==4.56.2
 accelerate==1.10.1

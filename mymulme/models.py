@@ -10,6 +10,7 @@ from PIL import Image
 from .config import (
     INSIGHTFACE_DET_SIZE,
     INSIGHTFACE_MODEL,
+    INSIGHTFACE_ROOT,
     JINA_BATCH_SIZE,
     JINA_CODE_REVISION,
     JINA_MIN_CUDA_VRAM_GIB,
@@ -76,6 +77,13 @@ class JinaService:
     def _load_on(self, device: str) -> None:
         import torch
         from transformers import AutoModel
+        try:
+            import transformers.models.clip.modeling_clip as mclip
+            if not hasattr(mclip, "clip_loss"):
+                mclip.clip_loss = getattr(mclip, "image_text_contrastive_loss")
+        except Exception:
+            pass
+
 
         dtype = torch.float16 if device == "cuda" else torch.float32
         LOGGER.info(
@@ -175,15 +183,24 @@ class JinaService:
     def encode_text(self, text: str):
         def encode():
             self.load()
-            vector = self.model.encode_text(
-                [text],
+            import re
+            
+            # Decompose multi-condition queries
+            parts = [p.strip() for p in re.split(r'\b(?:and|with)\b|,', text, flags=re.IGNORECASE) if p.strip()]
+            if not parts:
+                parts = [text]
+                
+            vectors = self.model.encode_text(
+                parts,
                 task="retrieval.query",
                 batch_size=JINA_BATCH_SIZE,
                 show_progress_bar=False,
                 truncate_dim=self.truncate_dim,
                 device=self.device,
             )
-            return l2norm(np.asarray(vector)[0])
+            vecs = np.asarray(vectors)
+            mean_vec = np.mean(vecs, axis=0)
+            return l2norm(mean_vec)
 
         return self._with_cpu_retry(encode)
 
@@ -234,11 +251,11 @@ class InsightFaceService:
     def _load_with(self, providers) -> None:
         from insightface.app import FaceAnalysis
 
-        self.app = FaceAnalysis(name=self.model_name, providers=providers)
+        self.app = FaceAnalysis(name=self.model_name, root=str(INSIGHTFACE_ROOT), providers=providers)
         ctx = 0 if providers[0] == "CUDAExecutionProvider" else -1
         self.app.prepare(ctx_id=ctx, det_size=INSIGHTFACE_DET_SIZE)
         self.provider = providers[0]
-        LOGGER.info("Loaded InsightFace %s with %s", self.model_name, self.provider)
+        LOGGER.info("Loaded InsightFace %s with %s (root=%s)", self.model_name, self.provider, INSIGHTFACE_ROOT)
 
     def load(self) -> None:
         if self.app is not None:
@@ -294,3 +311,57 @@ class InsightFaceService:
     def unload(self) -> None:
         self.app = None
         gc.collect()
+
+class ExpressionService:
+    def __init__(self, force_cpu: bool = False):
+        self.force_cpu = force_cpu
+        self.model = None
+        self.processor = None
+        self.device = "cpu"
+
+    def load(self):
+        if self.model is not None:
+            return
+        from transformers import AutoImageProcessor, AutoModelForImageClassification
+        import torch
+        from .config import EXPRESSION_MODEL_ID, EXPRESSION_MODEL_REVISION
+        
+        self.device = "cpu"
+        if not self.force_cpu and torch.cuda.is_available():
+            self.device = "cuda"
+            
+        self.processor = AutoImageProcessor.from_pretrained(
+            EXPRESSION_MODEL_ID, revision=EXPRESSION_MODEL_REVISION
+        )
+        self.model = AutoModelForImageClassification.from_pretrained(
+            EXPRESSION_MODEL_ID, revision=EXPRESSION_MODEL_REVISION,
+            use_safetensors=True
+        ).to(self.device)
+        self.model.eval()
+
+    def unload(self):
+        self.model = None
+        self.processor = None
+        gc.collect()
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+
+    def predict(self, image) -> dict:
+        self.load()
+        import torch
+        inputs = self.processor(image, return_tensors="pt").to(self.device)
+        with torch.no_grad():
+            outputs = self.model(**inputs)
+        probs = torch.nn.functional.softmax(outputs.logits, dim=-1)
+        probs_dict = {}
+        for i, label in self.model.config.id2label.items():
+            prob = probs[0][i].item()
+            # Map smiling/smile to happy
+            if label.lower() in ("smiling", "smile"):
+                label = "happy"
+            probs_dict[label.lower()] = float(prob)
+        return probs_dict

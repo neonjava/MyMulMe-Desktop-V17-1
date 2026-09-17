@@ -8,7 +8,7 @@ from typing import Dict
 
 from .config import (
     APP_VERSION, DB_PATH, INSIGHTFACE_MODEL, JINA_CODE_REVISION,
-    JINA_MODEL_ID, JINA_MODEL_REVISION,
+    JINA_MODEL_ID, JINA_MODEL_REVISION, EXPRESSION_MODEL_ID, EXPRESSION_MODEL_REVISION,
 )
 
 
@@ -26,6 +26,8 @@ def collect_diagnostics(db, jina=None, face=None) -> Dict[str, str]:
         "Jina model": JINA_MODEL_ID,
         "Jina weights revision": JINA_MODEL_REVISION,
         "Jina code revision": JINA_CODE_REVISION,
+        "Expression model": EXPRESSION_MODEL_ID,
+        "Expression revision": EXPRESSION_MODEL_REVISION,
         "Jina runtime": getattr(jina, "runtime_description", "not loaded") if jina else "not loaded",
         "InsightFace model": INSIGHTFACE_MODEL,
         "InsightFace provider": getattr(face, "provider", None) or "not loaded",

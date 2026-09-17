@@ -1,9 +1,12 @@
-from __future__ import annotations
-
+import hashlib
+import hmac
+import secrets
 import sqlite3
 import threading
+import time
+import uuid
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 
 SCHEMA = """
@@ -19,6 +22,8 @@ CREATE TABLE IF NOT EXISTS photos(
     mtime REAL,
     mtime_ns INTEGER,
     file_size INTEGER,
+    phash TEXT,
+    duplicate_group_id TEXT,
     notes TEXT DEFAULT '',
     semantic BLOB,
     semantic_dim INTEGER,
@@ -48,10 +53,48 @@ CREATE TABLE IF NOT EXISTS faces(
     bbox TEXT,
     embedding BLOB NOT NULL,
     dim INTEGER NOT NULL,
+    attributes TEXT,
     det_score REAL,
     FOREIGN KEY(photo_id) REFERENCES photos(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_faces_photo ON faces(photo_id);
+
+CREATE TABLE IF NOT EXISTS _db_state (
+    key TEXT PRIMARY KEY,
+    version INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO _db_state (key, version) VALUES ('semantic', 1);
+INSERT OR IGNORE INTO _db_state (key, version) VALUES ('face', 1);
+
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT UNIQUE COLLATE NOCASE NOT NULL,
+    password_hash TEXT NOT NULL,
+    salt TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'user',
+    full_name TEXT DEFAULT '',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS user_sessions (
+    token TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    expires_at REAL NOT NULL,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_id);
+
+CREATE TABLE IF NOT EXISTS user_photos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    photo_id INTEGER NOT NULL,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY(photo_id) REFERENCES photos(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_user_photos_user ON user_photos(user_id);
+CREATE INDEX IF NOT EXISTS idx_user_photos_photo ON user_photos(photo_id);
 """
 
 MIGRATION_COLUMNS = {
@@ -61,6 +104,8 @@ MIGRATION_COLUMNS = {
     "semantic_size": "INTEGER",
     "face_mtime_ns": "INTEGER",
     "face_size": "INTEGER",
+    "phash": "TEXT",
+    "duplicate_group_id": "TEXT",
 }
 
 
@@ -69,17 +114,65 @@ class DB:
         self.path = str(path)
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self.conn = sqlite3.connect(self.path, check_same_thread=False)
+        self._semantic_version = 1
+        self._face_version = 1
+        self.conn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
         self._migrate()
-        self.conn.commit()
+
+    @property
+    def semantic_version(self) -> int:
+        with self._lock:
+            try:
+                row = self.conn.execute("SELECT version FROM _db_state WHERE key = 'semantic'").fetchone()
+                if row:
+                    return int(row["version"])
+            except Exception:
+                pass
+            return self._semantic_version
+
+    @property
+    def face_version(self) -> int:
+        with self._lock:
+            try:
+                row = self.conn.execute("SELECT version FROM _db_state WHERE key = 'face'").fetchone()
+                if row:
+                    return int(row["version"])
+            except Exception:
+                pass
+            return self._face_version
+
+    def _bump_version(self, key: str):
+        with self._lock:
+            if key == "semantic":
+                self._semantic_version += 1
+            elif key == "face":
+                self._face_version += 1
+            self.conn.execute(
+                """INSERT INTO _db_state (key, version) VALUES (?, 1)
+                   ON CONFLICT(key) DO UPDATE SET version = version + 1""",
+                (key,),
+            )
 
     def _migrate(self):
         existing = {r["name"] for r in self.conn.execute("PRAGMA table_info(photos)")}
         for name, definition in MIGRATION_COLUMNS.items():
             if name not in existing:
                 self.conn.execute(f"ALTER TABLE photos ADD COLUMN {name} {definition}")
+        
+        # Add attributes to faces
+        existing_faces = {r["name"] for r in self.conn.execute("PRAGMA table_info(faces)")}
+        if "attributes" not in existing_faces:
+            self.conn.execute("ALTER TABLE faces ADD COLUMN attributes TEXT")
+        self.conn.execute(
+            """CREATE TABLE IF NOT EXISTS _db_state (
+                key TEXT PRIMARY KEY,
+                version INTEGER NOT NULL
+            )"""
+        )
+        self.conn.execute("INSERT OR IGNORE INTO _db_state (key, version) VALUES ('semantic', 1)")
+        self.conn.execute("INSERT OR IGNORE INTO _db_state (key, version) VALUES ('face', 1)")
 
     @staticmethod
     def _file_state(path: str | Path):
@@ -87,6 +180,8 @@ class DB:
         return stat.st_mtime, stat.st_mtime_ns, stat.st_size
 
     def _invalidate_content_indexes(self, photo_id: int):
+        self._bump_version("semantic")
+        self._bump_version("face")
         self.conn.execute(
             """UPDATE photos SET semantic=NULL, semantic_dim=NULL,
                semantic_mtime_ns=NULL, semantic_size=NULL,
@@ -98,7 +193,7 @@ class DB:
 
     def add_photo(
         self, path: str, width=None, height=None, mtime=None,
-        mtime_ns=None, file_size=None,
+        mtime_ns=None, file_size=None, commit=True,
     ) -> int:
         p = Path(path)
         if mtime is None or mtime_ns is None or file_size is None:
@@ -135,15 +230,25 @@ class DB:
                        mtime=?,mtime_ns=?,file_size=? WHERE id=?""",
                     (p.name, str(p.parent), width, height, mtime, mtime_ns, file_size, photo_id),
                 )
-            self.conn.commit()
+            if commit:
+                self.conn.commit()
             return photo_id
+
+    def commit(self):
+        with self._lock:
+            self.conn.commit()
 
     def refresh_file_state(self, photo_id: int) -> bool:
         with self._lock:
             row = self.photo(photo_id)
             if row is None:
                 raise RuntimeError(f"Photo record {photo_id} does not exist.")
-            mtime, mtime_ns, file_size = self._file_state(row["path"])
+            try:
+                mtime, mtime_ns, file_size = self._file_state(row["path"])
+            except (FileNotFoundError, OSError):
+                # Drive is unmounted or file is temporarily inaccessible;
+                # preserve database state and do not invalidate existing embeddings.
+                return False
             changed = (
                 row["mtime_ns"] is None
                 or int(row["mtime_ns"]) != int(mtime_ns)
@@ -266,8 +371,11 @@ class DB:
         import numpy as np
 
         row = self.photo(photo_id)
+        if row is None:
+            raise RuntimeError(f"Photo record {photo_id} does not exist.")
         v = np.asarray(vector, dtype=np.float32).reshape(-1)
         with self._lock:
+            self._bump_version("semantic")
             self.conn.execute(
                 """UPDATE photos SET semantic=?,semantic_dim=?,indexed_semantic=1,
                    semantic_mtime_ns=?,semantic_size=? WHERE id=?""",
@@ -287,18 +395,22 @@ class DB:
         import numpy as np
 
         row = self.photo(photo_id)
+        if row is None:
+            raise RuntimeError(f"Photo record {photo_id} does not exist.")
         with self._lock:
+            self._bump_version("face")
             cur = self.conn.cursor()
             cur.execute("DELETE FROM faces WHERE photo_id=?", (photo_id,))
             for index, face in enumerate(faces):
                 emb = np.asarray(face["embedding"], dtype=np.float32).reshape(-1)
                 cur.execute(
                     """INSERT INTO faces(
-                       photo_id,face_no,bbox,embedding,dim,det_score
-                       ) VALUES(?,?,?,?,?,?)""",
+                       photo_id,face_no,bbox,embedding,dim,det_score,attributes
+                       ) VALUES(?,?,?,?,?,?,?)""",
                     (
                         photo_id, index, json.dumps(face.get("bbox")), emb.tobytes(),
                         len(emb), float(face.get("det_score", 0)),
+                        json.dumps(face.get("attributes", {}))
                     ),
                 )
             cur.execute(
@@ -311,9 +423,88 @@ class DB:
     def face_rows(self):
         with self._lock:
             return self.conn.execute(
-                """SELECT id,photo_id,embedding,dim,det_score,bbox
+                """SELECT id,photo_id,embedding,dim,det_score,bbox,attributes
                    FROM faces ORDER BY id"""
             ).fetchall()
+
+    def faces_for(self, photo_id: int):
+        with self._lock:
+            return self.conn.execute(
+                """SELECT id, face_no, bbox, embedding, dim, det_score, attributes FROM faces
+                   WHERE photo_id=? ORDER BY face_no""",
+                (photo_id,),
+            ).fetchall()
+
+    def all_folders(self):
+        with self._lock:
+            return [
+                r[0]
+                for r in self.conn.execute(
+                    "SELECT DISTINCT folder FROM photos ORDER BY folder"
+                )
+            ]
+
+    def tag_counts(self):
+        with self._lock:
+            return self.conn.execute(
+                """SELECT t.name, COUNT(pt.photo_id) as count
+                   FROM tags t LEFT JOIN photo_tags pt ON pt.tag_id=t.id
+                   GROUP BY t.id ORDER BY t.name COLLATE NOCASE"""
+            ).fetchall()
+
+    def list_photos_paginated(
+        self,
+        page: int = 1,
+        page_size: int = 50,
+        folder: Optional[str] = None,
+        tag: Optional[str] = None,
+        has_notes: Optional[bool] = None,
+        search: Optional[str] = None,
+    ):
+        """Paginated photo listing with optional filtering."""
+        with self._lock:
+            conditions = []
+            params = []
+            join_tags = False
+
+            if folder:
+                conditions.append("p.folder = ?")
+                params.append(folder)
+
+            if tag:
+                join_tags = True
+                conditions.append("t.name = ? COLLATE NOCASE")
+                params.append(tag)
+
+            if has_notes is True:
+                conditions.append("p.notes != '' AND p.notes IS NOT NULL")
+            elif has_notes is False:
+                conditions.append("(p.notes = '' OR p.notes IS NULL)")
+
+            if search:
+                like = f"%{search}%"
+                conditions.append("(p.filename LIKE ? OR p.notes LIKE ?)")
+                params.extend([like, like])
+
+            where_clause = ("WHERE " + " AND ".join(conditions)) if conditions else ""
+
+            if join_tags:
+                count_sql = f"""SELECT COUNT(DISTINCT p.id) FROM photos p
+                               JOIN photo_tags pt ON pt.photo_id=p.id
+                               JOIN tags t ON t.id=pt.tag_id
+                               {where_clause}"""
+                query_sql = f"""SELECT DISTINCT p.* FROM photos p
+                               JOIN photo_tags pt ON pt.photo_id=p.id
+                               JOIN tags t ON t.id=pt.tag_id
+                               {where_clause} ORDER BY p.id DESC LIMIT ? OFFSET ?"""
+            else:
+                count_sql = f"SELECT COUNT(*) FROM photos p {where_clause}"
+                query_sql = f"SELECT p.* FROM photos p {where_clause} ORDER BY p.id DESC LIMIT ? OFFSET ?"
+
+            total = self.conn.execute(count_sql, params).fetchone()[0]
+            offset = max(0, (page - 1) * page_size)
+            rows = self.conn.execute(query_sql, params + [page_size, offset]).fetchall()
+            return rows, total
 
     def stats(self):
         with self._lock:
@@ -331,3 +522,131 @@ class DB:
         with self._lock:
             self.conn.commit()
             self.conn.close()
+
+    # --- User Management & Authentication ---
+    @staticmethod
+    def _hash_password(password: str, salt: Optional[str] = None) -> Tuple[str, str]:
+        """Hash password using PBKDF2-HMAC-SHA256 with 100,000 iterations and random salt."""
+        if salt is None:
+            salt = secrets.token_hex(16)
+        pw_hash = hashlib.pbkdf2_hmac(
+            "sha256",
+            password.encode("utf-8"),
+            salt.encode("utf-8"),
+            100000,
+        ).hex()
+        return pw_hash, salt
+
+    def ensure_default_admin(self, default_username: str = "admin", default_password: str = "admin123") -> Dict[str, Any]:
+        """Ensure an admin account exists on startup. Creates one if table is empty."""
+        with self._lock:
+            row = self.conn.execute("SELECT * FROM users WHERE role = 'admin' LIMIT 1").fetchone()
+            if row:
+                return dict(row)
+            pw_hash, salt = self._hash_password(default_password)
+            self.conn.execute(
+                """INSERT INTO users (username, password_hash, salt, role, full_name)
+                   VALUES (?, ?, ?, 'admin', 'Administrator')""",
+                (default_username, pw_hash, salt),
+            )
+            created = self.conn.execute("SELECT * FROM users WHERE username = ?", (default_username,)).fetchone()
+            return dict(created)
+
+    def create_user(self, username: str, password: str, role: str = "user", full_name: str = "") -> Optional[Dict[str, Any]]:
+        """Create a new user with hashed password."""
+        clean_user = username.strip()
+        if not clean_user or not password:
+            return None
+        clean_role = "admin" if role == "admin" else "user"
+        pw_hash, salt = self._hash_password(password)
+        with self._lock:
+            try:
+                self.conn.execute(
+                    """INSERT INTO users (username, password_hash, salt, role, full_name)
+                       VALUES (?, ?, ?, ?, ?)""",
+                    (clean_user, pw_hash, salt, clean_role, full_name.strip()),
+                )
+                row = self.conn.execute("SELECT id, username, role, full_name, created_at FROM users WHERE username = ?", (clean_user,)).fetchone()
+                return dict(row) if row else None
+            except sqlite3.IntegrityError:
+                return None
+
+    def authenticate_user(self, username: str, password: str) -> Optional[Dict[str, Any]]:
+        """Verify username and password, returning user dict if valid."""
+        clean_user = username.strip()
+        with self._lock:
+            row = self.conn.execute("SELECT * FROM users WHERE username = ?", (clean_user,)).fetchone()
+            if not row:
+                return None
+            expected_hash, _ = self._hash_password(password, row["salt"])
+            if hmac.compare_digest(row["password_hash"], expected_hash):
+                return {
+                    "id": row["id"],
+                    "username": row["username"],
+                    "role": row["role"],
+                    "full_name": row["full_name"],
+                    "created_at": row["created_at"],
+                }
+            return None
+
+    def create_session(self, user_id: int, duration_seconds: int = 86400 * 7) -> str:
+        """Create an active session token for user."""
+        token = secrets.token_urlsafe(32)
+        expires_at = time.time() + duration_seconds
+        with self._lock:
+            self.conn.execute(
+                "INSERT INTO user_sessions (token, user_id, expires_at) VALUES (?, ?, ?)",
+                (token, user_id, expires_at),
+            )
+            return token
+
+    def get_user_by_session(self, token: str) -> Optional[Dict[str, Any]]:
+        """Resolve a session token to a user dict if token is active and valid."""
+        now = time.time()
+        with self._lock:
+            row = self.conn.execute(
+                """SELECT u.id, u.username, u.role, u.full_name, u.created_at
+                   FROM user_sessions s
+                   JOIN users u ON u.id = s.user_id
+                   WHERE s.token = ? AND s.expires_at > ?""",
+                (token, now),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def invalidate_session(self, token: str) -> bool:
+        """Log out / terminate session."""
+        with self._lock:
+            cur = self.conn.execute("DELETE FROM user_sessions WHERE token = ?", (token,))
+            return cur.rowcount > 0
+
+    def list_users(self) -> List[Dict[str, Any]]:
+        """List all registered users (admin utility)."""
+        with self._lock:
+            rows = self.conn.execute(
+                """SELECT u.id, u.username, u.role, u.full_name, u.created_at,
+                          (SELECT COUNT(*) FROM user_photos WHERE user_id = u.id) as photo_count
+                   FROM users u ORDER BY u.id ASC"""
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def link_user_photo(self, user_id: int, photo_id: int) -> bool:
+        """Associate an uploaded photo with a specific user."""
+        with self._lock:
+            try:
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO user_photos (user_id, photo_id) VALUES (?, ?)",
+                    (user_id, photo_id),
+                )
+                return True
+            except Exception:
+                return False
+
+    def get_user_photo_ids(self, user_id: int) -> List[int]:
+        """Return all photo IDs owned by a user."""
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT photo_id FROM user_photos WHERE user_id = ? ORDER BY id DESC",
+                (user_id,),
+            ).fetchall()
+            return [r["photo_id"] for r in rows]
+

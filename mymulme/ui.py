@@ -1,10 +1,12 @@
 from __future__ import annotations
 import sys
 import threading
+import time
+import math
 from pathlib import Path
 from PIL import Image
-from PyQt6.QtCore import Qt, QSize, QObject, pyqtSignal, QThread
-from PyQt6.QtGui import QIcon, QPixmap
+from PyQt6.QtCore import Qt, QSize, QObject, pyqtSignal, QThread, QRectF
+from PyQt6.QtGui import QIcon, QPixmap, QPainter, QPen, QColor, QBrush
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
     QFileDialog, QListWidget, QListWidgetItem, QLabel, QLineEdit, QTextEdit,
@@ -21,6 +23,32 @@ from .search import SearchEngine
 
 IMG_EXTS={'.jpg','.jpeg','.png','.webp','.bmp','.tif','.tiff'}
 THUMB_DIR.mkdir(parents=True, exist_ok=True)
+
+class IndexMap(QWidget):
+    """Compact connected-node view of the current indexing run."""
+    def __init__(self):
+        super().__init__(); self.done=0; self.total=0; self.setMinimumHeight(125)
+    def set_progress(self,done,total):
+        self.done=max(0,done); self.total=max(0,total); self.update()
+    def paintEvent(self,event):
+        p=QPainter(self); p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.fillRect(self.rect(),QColor('#151b26'))
+        count=min(48,max(1,self.total)); completed=round(count*self.done/max(1,self.total))
+        points=[]
+        for i in range(count):
+            col=i%12; row=i//12
+            x=18+col*(max(20,(self.width()-36)/11)); y=20+row*27
+            points.append((x,y))
+        p.setPen(QPen(QColor('#35516a'),1))
+        for i in range(1,len(points)):
+            p.drawLine(int(points[i-1][0]),int(points[i-1][1]),int(points[i][0]),int(points[i][1]))
+            if i>=12: p.drawLine(int(points[i-12][0]),int(points[i-12][1]),int(points[i][0]),int(points[i][1]))
+        for i,(x,y) in enumerate(points):
+            color=QColor('#37d996') if i<completed else QColor('#348bd4') if i==completed else QColor('#526171')
+            radius=6 if i==completed else 4
+            p.setPen(QPen(color.lighter(140),1)); p.setBrush(QBrush(color)); p.drawEllipse(QRectF(x-radius,y-radius,radius*2,radius*2))
+        p.setPen(QColor('#dce8f3')); pct=100*self.done/max(1,self.total)
+        p.drawText(10,self.height()-8,f'{self.done:,} / {self.total:,}  ({pct:.1f}%)')
 
 class Worker(QObject):
     progress=pyqtSignal(int,int,str)
@@ -53,6 +81,7 @@ class MainWindow(QMainWindow):
         self.current_rows=[]
         self.ref_face_path=None
         self.threads=[]
+        self.analytics_started=None; self.analytics_total=0; self.analytics_done=0
         self._build_ui()
         self.refresh_library()
 
@@ -109,6 +138,15 @@ class MainWindow(QMainWindow):
         mf.addRow(QLabel('InsightFace: buffalo_l, 512-D face embeddings'))
         mf.addRow(QLabel('Jina uses CPU automatically below 6-GB VRAM; InsightFace may still use CUDA.'))
         sv.addWidget(modelbox)
+
+        analytics=QGroupBox('Live indexing analytics'); af=QFormLayout(analytics)
+        self.index_map=IndexMap(); self.analytics_stage=QLabel('Idle')
+        self.analytics_counts=QLabel('0 processed • 0 pending')
+        self.analytics_rate=QLabel('— images/min • — sec/image')
+        self.analytics_eta=QLabel('ETA —')
+        af.addRow(self.index_map); af.addRow('Stage',self.analytics_stage)
+        af.addRow('Queue',self.analytics_counts); af.addRow('Speed',self.analytics_rate); af.addRow('Remaining',self.analytics_eta)
+        sv.addWidget(analytics)
         sv.addStretch(1)
         split.addWidget(side); split.setSizes([1080,360])
         outer.addWidget(split,1)
@@ -145,25 +183,29 @@ class MainWindow(QMainWindow):
             self.grid.addItem(item)
         self.update_stats()
 
-    def refresh_library(self): self.show_rows(self.db.list_photos())
+    def refresh_library(self):
+        rows=self.db.list_photos(); self.show_rows(rows[:1000])
+        if len(rows)>1000: self.status.setText(f'Showing newest 1,000 of {len(rows):,} photos')
 
     def add_folder(self):
         folder=QFileDialog.getExistingDirectory(self,'Select photo folder')
         if not folder: return
+        self._start_analytics('Scanning folder',0)
+        self._run(self._scan_job,folder)
+
+    def _scan_job(self,progress,cancel,folder):
+        paths=[p for p in Path(folder).rglob('*') if p.is_file() and p.suffix.lower() in IMG_EXTS]
         count=0
-        for p in Path(folder).rglob('*'):
-            if p.is_file() and p.suffix.lower() in IMG_EXTS:
-                try:
-                    with Image.open(p) as im: w,h=im.size
-                    stat=p.stat()
-                    self.db.add_photo(
-                        str(p),w,h,stat.st_mtime,stat.st_mtime_ns,stat.st_size
-                    )
-                    count+=1
-                except Exception:
-                    LOGGER.warning("Could not scan image %s",p,exc_info=True)
-        self.status.setText(f'Added/scanned {count} images from {folder}')
-        self.refresh_library()
+        for i,p in enumerate(paths,1):
+            if cancel.is_set(): self.db.commit(); return f'Scan cancelled: {count:,} photos added'
+            try:
+                with Image.open(p) as im: width,height=im.size
+                stat=p.stat(); self.db.add_photo(str(p),width,height,stat.st_mtime,stat.st_mtime_ns,stat.st_size,commit=False)
+                count+=1
+                if i%100==0: self.db.commit()
+            except Exception: LOGGER.warning("Could not scan image %s",p,exc_info=True)
+            progress(i,len(paths),f'Scanning: {p.name} ({i:,}/{len(paths):,})')
+        self.db.commit(); return f'Folder scan complete: {count:,} photos added/scanned'
 
     def selection_changed(self):
         ids=self.selected_ids()
@@ -227,6 +269,7 @@ class MainWindow(QMainWindow):
 
     def on_progress(self,i,n,msg):
         self.progress.setMaximum(max(1,n)); self.progress.setValue(i); self.status.setText(msg)
+        self._update_analytics(i,n,msg)
     def on_error(self,title,message):
         self.progress.setVisible(False); self.cancel_btn.setVisible(False)
         self.status.setText(title)
@@ -236,28 +279,66 @@ class MainWindow(QMainWindow):
         ids=self.selected_ids() or [int(r['id']) for r in self.db.list_photos()]
         if not ids: return
         self.jina.force_cpu=self.cpu_only.isChecked(); self.face.force_cpu=self.cpu_only.isChecked()
+        rows=self.db.list_photos(ids)
+        pending=0
+        if kind in ('semantic','both'):
+            pending+=sum(1 for r in rows if not r['indexed_semantic'] or r['semantic'] is None)
+        if kind in ('face','both'):
+            pending+=sum(1 for r in rows if not r['indexed_face'])
+        self._start_analytics({'semantic':'Semantic indexing','face':'Face indexing','both':'Semantic + face indexing'}[kind],pending)
+        self.progress.setMaximum(max(1,pending)); self.progress.setValue(0)
+        self.progress.setVisible(True); self.status.setText('Downloading/loading the first model…')
         self._run(self._index_job,ids,kind)
+
+    def _start_analytics(self,stage,total):
+        self.analytics_started=time.monotonic(); self.analytics_total=total; self.analytics_done=0
+        self.analytics_stage.setText(stage); self.analytics_counts.setText('Model loading • 0 completed')
+        self.analytics_rate.setText('Measuring…'); self.analytics_eta.setText('ETA calculating…')
+        self.index_map.set_progress(0,total)
+
+    def _update_analytics(self,done,total,msg):
+        if self.analytics_started is None: self.analytics_started=time.monotonic()
+        self.analytics_done=done; self.analytics_total=total
+        elapsed=max(.001,time.monotonic()-self.analytics_started); rate=done/elapsed
+        pending=max(0,total-done); eta=pending/rate if rate else 0
+        stage=msg.split(':',1)[0].strip().title()
+        self.analytics_stage.setText(stage); self.analytics_counts.setText(f'{done:,} processed • {pending:,} pending')
+        self.analytics_rate.setText(f'{rate*60:.1f} images/min • {1/rate:.2f} sec/image' if rate else 'Measuring…')
+        if eta>=3600: eta_text=f'{eta/3600:.1f} hours'
+        elif eta>=60: eta_text=f'{eta/60:.1f} minutes'
+        else: eta_text=f'{eta:.0f} seconds'
+        self.analytics_eta.setText(f'ETA {eta_text} • elapsed {elapsed/60:.1f} min')
+        self.index_map.set_progress(done,total)
 
     def _index_job(self,progress,cancel,ids,kind):
         rows=self.db.list_photos(ids)
         stages=[]
         if kind in ('semantic','both'): stages.append('semantic')
         if kind in ('face','both'): stages.append('face')
-        total=max(1,len(rows)*len(stages)); completed=0; indexed=0; skipped=0
+        candidates={
+            'semantic':[r for r in rows if not r['indexed_semantic'] or r['semantic'] is None],
+            'face':[r for r in rows if not r['indexed_face']],
+        }
+        pending_total=sum(len(candidates[s]) for s in stages)
+        total=max(1,pending_total); completed=0; indexed=0
+        skipped=len(rows)*len(stages)-pending_total
+        if cancel.is_set():
+            self.jina.unload(); self.face.unload()
+            return f'Indexing cancelled: {indexed} indexed, {skipped} unchanged'
         for stage in stages:
             # The two large models are never intentionally GPU-resident together.
             if stage=='semantic':
                 self.face.unload()
             else:
                 self.jina.unload()
-            for row in rows:
+            for row in candidates[stage]:
                 if cancel.is_set():
                     self.jina.unload(); self.face.unload()
                     return f'Indexing cancelled: {indexed} indexed, {skipped} unchanged'
                 completed+=1
-                progress(completed,total,f'{stage}: {row["filename"]} ({completed}/{total})')
                 if not self.db.needs_index(row['id'],stage):
                     skipped+=1
+                    progress(completed,total,f'{stage}: {row["filename"]} ({completed}/{total})')
                     continue
                 if stage=='semantic':
                     vector=self.jina.encode_image(row['path'])
@@ -266,6 +347,7 @@ class MainWindow(QMainWindow):
                     faces=self.face.detect(row['path'])
                     self.db.replace_faces(row['id'],faces)
                 indexed+=1
+                progress(completed,total,f'{stage}: {row["filename"]} ({completed}/{total})')
             if stage=='semantic':
                 self.jina.unload()
             else:

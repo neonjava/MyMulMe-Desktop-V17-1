@@ -1,0 +1,41 @@
+# MyMulMe Linux Runtime Dependencies
+# Compatible with Python 3.11, 3.12, 3.13, and 3.14 on Linux x86_64
+
+# PyTorch & Computer Vision (install via CUDA or CPU wheel as appropriate for the driver)
+torch>=2.2.0
+torchvision>=0.17.0
+numpy>=1.26.0
+Pillow>=10.0.0
+opencv-python-headless>=4.8.0
+psutil>=5.9.0
+
+# Desktop GUI (Optional if running headless web server only)
+PyQt6>=6.5.0; platform_system != "Darwin"
+
+# Web Application & REST API
+fastapi>=0.110.0
+uvicorn>=0.28.0
+python-multipart>=0.0.9
+aiofiles>=23.2.0
+
+# Jina CLIP v2 Embedding Pipeline
+transformers>=4.40.0
+accelerate>=0.28.0
+huggingface-hub>=0.22.0
+einops>=0.7.0
+timm>=0.9.0
+safetensors>=0.4.0
+requests>=2.31.0
+tqdm>=4.66.0
+
+# Fast Vector Search & ONNX Inference
+faiss-cpu>=1.7.4
+onnxruntime>=1.16.0
+scikit-image>=0.22.0
+scikit-learn>=1.4.0
+scipy>=1.12.0
+wheels/insightface-0.7.3-py3-none-any.whl
+
+# Data validation & Testing
+pydantic>=2.6.0
+pytest>=8.0.0

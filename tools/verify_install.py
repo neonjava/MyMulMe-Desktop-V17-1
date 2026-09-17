@@ -25,9 +25,11 @@ REQUIRED = {
 
 
 def main() -> int:
-    if sys.version_info[:2] != (3, 11):
-        print(f"ERROR: Python 3.11 is required; found {sys.version.split()[0]}.")
+    if sys.version_info[:2] < (3, 10):
+        print(f"ERROR: Python 3.10+ is required; found {sys.version.split()[0]}.")
         return 2
+    if sys.version_info[:2] != (3, 11):
+        print(f"NOTE: Official Windows releases target Python 3.11; running on Python {sys.version.split()[0]}.")
     failed = []
     for module, package in REQUIRED.items():
         try:
