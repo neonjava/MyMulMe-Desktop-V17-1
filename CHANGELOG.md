@@ -43,3 +43,18 @@
 - Semantic, face, and hybrid retrieval.
 - Individual tag replacement, mass tag addition/removal, and notes.
 - SQLite metadata persistence and the manuscript-style hybrid score.
+
+## [17.1.1] - 2026-09-19
+### Added
+- Advanced Multi-Criteria Search supporting text ensembling, specific identities (`face_id`), deduplication.
+- Hash backfilling background task leveraging cached thumbnails for offline drives.
+- CIEDE2000-based Color Scoring with smart bounding box region scaling.
+- Exact Duplicate and Burst grouping algorithm persisting stable `duplicate_group_id`.
+- Expression normalization ("smiling" -> "happy").
+
+### Fixed
+- Stabilized browser interaction tests across desktop and mobile widths.
+- Fixed 500 server crashes related to JSON serialization of BLOB embeddings.
+- Stripped internal indexing schema leakage from public endpoints.
+- Handled empty search results natively without UI stalls.
+- Fixed `sqlite3.Row` property resolution bugs.
