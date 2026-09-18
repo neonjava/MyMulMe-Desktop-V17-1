@@ -1,0 +1,6 @@
+# MyMulMe Web Application Dependencies
+fastapi>=0.110.0,<1.0.0
+uvicorn[standard]>=0.28.0,<1.0.0
+python-multipart>=0.0.9
+aiofiles>=23.2.0
+pytest>=8.0.0

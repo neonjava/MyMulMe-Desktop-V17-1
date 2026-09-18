@@ -1,0 +1,665 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MyMulMe — Intelligent Photo Search</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🖼️</text></svg>">
+</head>
+<body class="macos-theme">
+  <!-- Top macOS Toolbar Surface -->
+  <header class="mac-header">
+    <div class="header-left">
+      <button id="mobileMenuBtn" class="mobile-menu-btn" type="button" aria-label="Open navigation" aria-expanded="false">
+        <span></span><span></span><span></span>
+      </button>
+      <div class="traffic-lights">
+        <span class="light red" title="Close"></span>
+        <span class="light yellow" title="Minimize"></span>
+        <span class="light green" title="Maximize"></span>
+      </div>
+      <div class="app-title-group">
+        <span class="app-title">MyMulMe</span>
+        <span class="app-badge">Local AI</span>
+      </div>
+    </div>
+
+    <!-- Quick Search Bar -->
+    <div class="header-center">
+      <div class="quick-search-box">
+        <svg class="icon search-icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input type="text" id="quickSearchInput" placeholder="Search filenames, tags, notes... (Press Enter)" autocomplete="off">
+        <button id="quickSearchClear" class="icon-btn subtle" title="Clear">✕</button>
+      </div>
+    </div>
+
+    <div class="header-right">
+      <div id="driveStatusPill" class="status-pill drive-pill" title="Checking drive mount status...">
+        <span class="status-dot"></span>
+        <span class="status-text">Drive</span>
+      </div>
+      <!-- User Profile & Auth Pill -->
+      <div id="userProfilePill" class="status-pill user-pill" title="User Account">
+        <span class="status-dot user-dot"></span>
+        <span id="userProfileName" class="status-text">Guest</span>
+      </div>
+      <button id="authBtn" class="mac-btn sm secondary" title="Log In or Out">Sign In</button>
+      <button id="refreshLibraryBtn" class="mac-btn secondary icon-only" title="Refresh library">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
+      </button>
+      <button id="toggleInspectorBtn" class="mac-btn secondary icon-only" title="Toggle Inspector Panel" aria-expanded="false">
+        <svg class="icon" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- External Drive Unmounted Warning Banner -->
+  <aside id="driveWarningBanner" class="drive-banner drive-warning-banner" style="display:none">
+    <div class="banner-content">
+      <svg class="icon banner-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+      <div class="banner-text">
+        <strong>Photo drive is offline.</strong> Cached thumbnails, metadata, semantic search, and face matching remain available locally.
+      </div>
+    </div>
+    <button class="banner-dismiss" title="Dismiss" onclick="document.getElementById('driveWarningBanner').style.display='none'">✕</button>
+  </aside>
+
+  <!-- Main Application Split Layout -->
+  <div class="mac-workspace">
+    <button id="sidebarBackdrop" class="sidebar-backdrop" type="button" aria-label="Close navigation"></button>
+    <!-- Left Navigation Sidebar -->
+    <nav class="mac-sidebar">
+      <div class="sidebar-section">
+        <div class="sidebar-header">Library</div>
+        <ul class="nav-list">
+          <li class="nav-item active" data-view="library">
+            <svg class="icon" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="m3 9 18 0"/><path d="m9 21 0-12"/></svg>
+            <span>All Photos</span>
+            <span class="count-badge" id="totalPhotosCount">...</span>
+          </li>
+          <li class="nav-item" data-view="notes-filter">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M16 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8Z"/><path d="M15 3v5h5"/><path d="M9 13h6"/><path d="M9 17h4"/></svg>
+            <span>With Notes</span>
+          </li>
+        </ul>
+      </div>
+
+      <!-- User Portal Section -->
+      <div class="sidebar-section" id="userPortalSidebarSection">
+        <div class="sidebar-header">User Workspace</div>
+        <ul class="nav-list">
+          <li class="nav-item" data-view="user-find-me" id="navUserFindMe">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            <span>Find My Photos</span>
+            <span class="badge-pill-subtle">AI Match</span>
+          </li>
+          <li class="nav-item" data-view="user-photos" id="navUserPhotos">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            <span>My Uploads</span>
+            <span class="count-badge" id="userPhotosCount">0</span>
+          </li>
+        </ul>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="sidebar-header">Search Modes</div>
+        <ul class="nav-list">
+          <li class="nav-item" data-view="semantic">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
+            <span>Semantic Search</span>
+          </li>
+          <li class="nav-item" data-view="face">
+            <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
+            <span>Face Search</span>
+          </li>
+          <li class="nav-item" data-view="multi">
+            <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><circle cx="19" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><path d="M10.4 10.4 6.4 17.6M13.6 13.6l4-7.2"/></svg>
+            <span>Multi Search</span>
+          </li>
+        </ul>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="sidebar-header">Folders</div>
+        <div id="foldersList" class="sub-list scroll-area">
+          <div class="sub-item all-folders active" data-folder="">All Folders</div>
+        </div>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="sidebar-header">Tags</div>
+        <div id="sidebarTagsList" class="sub-list tags-scroll scroll-area">
+          <div class="empty-state-sm">Loading tags...</div>
+        </div>
+      </div>
+
+      <div class="sidebar-bottom">
+        <ul class="nav-list">
+          <li class="nav-item" data-view="indexing">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-9 9m9-9a9 9 0 0 0-9-9m9 9H3m9 9a9 9 0 0 1-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9"/></svg>
+            <span>Indexing Engine</span>
+            <span id="indexingSidebarIndicator" class="pulse-dot" style="display:none"></span>
+          </li>
+          <li class="nav-item" data-view="diagnostics">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+            <span>Diagnostics</span>
+          </li>
+        </ul>
+      </div>
+    </nav>
+
+    <!-- Main Content Area -->
+    <main class="mac-content">
+      <!-- Top Context Toolbar (Dynamic per view) -->
+      <div class="content-toolbar">
+        <div class="toolbar-left">
+          <h1 id="viewTitle" class="view-title">All Photos</h1>
+          <span id="viewSubtitle" class="view-subtitle">Loading library…</span>
+        </div>
+        <div class="toolbar-right">
+          <!-- Multi-selection actions -->
+          <div id="selectionActions" class="selection-actions" style="display:none">
+            <span id="selectedCountLabel" class="selected-label">0 selected</span>
+            <button id="bulkTagBtn" class="mac-btn sm secondary">Add Tag...</button>
+            <button id="clearSelectionBtn" class="mac-btn sm ghost">Deselect</button>
+          </div>
+
+          <!-- Slideshow & Pagination -->
+          <button id="toolbarSlideshowBtn" class="mac-btn sm secondary" title="Start Slideshow for current photos">
+            <svg class="icon" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+            <span>Slideshow</span>
+          </button>
+
+          <!-- Pagination Bar -->
+          <div class="pagination-bar" id="paginationBar">
+            <button id="prevPageBtn" class="mac-btn sm icon-only" title="Previous page">◀</button>
+            <span id="pageIndicator" class="page-indicator">Page 1 of 481</span>
+            <button id="nextPageBtn" class="mac-btn sm icon-only" title="Next page">▶</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- VIEW: Search Bars (Shown conditionally) -->
+      <div id="searchControlsPanel" class="search-controls-panel" style="display:none">
+        <!-- Semantic Search Form -->
+        <div id="semanticSearchForm" class="search-form" style="display:none">
+          <div class="search-input-wrapper">
+            <svg class="icon search-input-icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input type="text" id="semanticQueryInput" class="mac-input lg" placeholder="Describe what you want to find (e.g. 'sunset over the beach', 'kids playing birthday party', 'stage presentation')...">
+            <button id="runSemanticSearchBtn" class="mac-btn primary">Search with AI</button>
+          </div>
+          <div class="search-suggestions">
+            <span class="suggestion-label">Suggestions:</span>
+            <button class="chip-suggestion" data-query="sunset on the beach">sunset on the beach</button>
+            <button class="chip-suggestion" data-query="conference stage presentation">conference stage</button>
+            <button class="chip-suggestion" data-query="birthday celebration">birthday</button>
+            <button class="chip-suggestion" data-query="family portrait outdoors">outdoors portrait</button>
+          </div>
+        </div>
+
+        <!-- Face Search Form -->
+        <div id="faceSearchForm" class="search-form" style="display:none">
+          <div class="face-search-options">
+            <div class="face-mode-tabs">
+              <button class="mode-tab active" data-face-mode="library">Select from Library</button>
+              <button class="mode-tab" data-face-mode="upload">Upload Reference Image</button>
+            </div>
+
+            <div id="faceLibraryPicker" class="face-picker-section">
+              <div class="picker-instruction">
+                <span id="selectedFaceLabel">Select any photo in your library, then click <strong>"Search Matching Faces"</strong>.</span>
+                <button type="button" id="searchSelectedFaceBtn" class="mac-btn sm primary" style="display:none">Search Matching Faces</button>
+              </div>
+            </div>
+
+            <div id="faceUploadPicker" class="face-picker-section" style="display:none">
+              <div class="dropzone-area" id="faceDropzone">
+                <svg class="icon drop-icon" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                <p>Drag & drop reference image here, or <strong>browse file</strong></p>
+                <input type="file" id="faceFileInput" accept="image/*" style="display:none">
+                <span class="file-name-preview" id="faceFileNamePreview"></span>
+              </div>
+              <button id="runFaceUploadBtn" class="mac-btn primary" disabled>Run Face Search</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Multi-criteria Search Form -->
+        
+        <div id="multiSearchForm" class="search-form multi-search-form" style="display:none">
+          <div class="multi-search-heading">
+            <div><strong>Find a specific moment</strong><span>Combine a person with a scene, expression, or color.</span></div>
+            <div class="mode-tabs" role="tablist" aria-label="Person source">
+              <button type="button" class="mode-tab-mini active" id="multiModeUploadBtn">Upload person</button>
+              <button type="button" class="mode-tab-mini" id="multiModeLibraryBtn">Use selected photo</button>
+            </div>
+          </div>
+          <div class="multi-search-grid">
+            <div class="multi-target-column">
+              <label class="form-label">Person (optional)</label>
+              <label id="multiUploadTargetSection" class="target-section multi-target-card">
+                <input type="file" id="multiFaceFileInput" accept="image/*">
+                <span id="multiUploadPrompt"><strong>Choose a clear portrait</strong><small>JPG, PNG, or WebP</small></span>
+                <span id="multiUploadPreview" class="multi-preview" style="display:none">
+                  <img id="multiUploadThumb" class="target-thumb" src="" alt="Selected person preview">
+                  <span id="multiUploadFileName"></span>
+                  <button type="button" id="clearMultiUploadBtn" class="mac-btn sm ghost">Remove</button>
+                </span>
+              </label>
+              <div id="multiLibraryTargetSection" class="target-section multi-target-card" style="display:none">
+                <span id="multiSelectedFaceDisplay">Select a photo in the library first</span>
+              </div>
+            </div>
+            <div class="multi-criteria-column">
+              <label class="form-label" for="multiObjectActionInput">Scene, object, or action</label>
+              <input type="text" id="multiObjectActionInput" class="mac-input" placeholder="e.g. holding a glass at the conference">
+              <div class="criteria-row">
+                <label><span>Expression</span><select id="multiExpressionSelect" class="mac-select">
+                  <option value="">Any Expression</option>
+                  <option value="happy">Happy</option>
+                  <option value="sad">Sad</option>
+                  <option value="surprise">Surprised</option>
+                  <option value="fear">Fear</option>
+                  <option value="disgust">Disgust</option>
+                  <option value="angry">Angry</option>
+                  <option value="neutral">Neutral</option>
+                </select></label>
+                <label><span>Color</span><select id="multiColorSelect" class="mac-select">
+                  <option value="">Any Color</option>
+                  <option value="red">Red</option>
+                  <option value="blue">Blue</option>
+                  <option value="green">Green</option>
+                  <option value="yellow">Yellow</option>
+                  <option value="black">Black</option>
+                  <option value="white">White</option>
+                  <option value="gray">Gray</option>
+                  <option value="orange">Orange</option>
+                  <option value="purple">Purple</option>
+                  <option value="pink">Pink</option>
+                  <option value="brown">Brown</option>
+                </select></label>
+              </div>
+              <details class="advanced-search-options">
+                <summary>Advanced ranking</summary>
+                <label class="form-label" for="multiWeightSelect">Ranking priority</label>
+                <select id="multiWeightSelect" class="mac-select">
+                  <option value='{"semantic":0.5,"face":0.5,"expression":0.2,"color":0.2}'>Balanced</option>
+                  <option value='{"semantic":0.2,"face":0.8,"expression":0.2,"color":0.2}'>Face Focus</option>
+                  <option value='{"semantic":0.8,"face":0.2,"expression":0.2,"color":0.2}'>Context Focus</option>
+                </select>
+              </details>
+              <div class="multi-actions">
+                <button type="button" class="mac-btn primary" id="runMultiSearchBtn">Find photos</button>
+                <button type="button" class="mac-btn secondary" id="cancelMultiSearchBtn">Cancel</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- VIEW: Indexing & Scan Management Panel -->
+      <section id="indexingPanel" class="feature-panel" style="display:none">
+        <div class="panel-card">
+          <div class="card-header">
+            <h2>Indexing Engine & Folder Scan</h2>
+            <span id="indexingStageBadge" class="status-badge idle">Idle</span>
+          </div>
+
+          <div class="indexing-form-grid">
+            <div class="form-group">
+              <label for="indexFolderInput">Target Photo Folder</label>
+              <div class="input-with-action">
+                <input type="text" id="indexFolderInput" class="mac-input" value="/run/media/neonjava/neonjava/MyMulMe" placeholder="Enter absolute folder path...">
+                <button id="useDefaultFolderBtn" class="mac-btn sm secondary">Default</button>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label>Indexing Mode</label>
+              <div class="radio-pill-group">
+                <label class="radio-pill"><input type="radio" name="indexKind" value="both" checked><span>Both (Semantic + Face)</span></label>
+                <label class="radio-pill"><input type="radio" name="indexKind" value="semantic"><span>Semantic Only (Jina)</span></label>
+                <label class="radio-pill"><input type="radio" name="indexKind" value="face"><span>Face Only (InsightFace)</span></label>
+              </div>
+            </div>
+          </div>
+
+          <div class="action-buttons-row">
+            <button id="startIndexingBtn" class="mac-btn primary">Start Scan & Indexing</button>
+            <button id="cancelIndexingBtn" class="mac-btn danger" style="display:none">Stop & Cancel</button>
+          </div>
+
+          <!-- Real-Time Progress Visualizer -->
+          <div class="progress-section" id="progressVisualizerSection">
+            <div class="progress-stats-grid">
+              <div class="stat-box">
+                <span class="stat-label">Progress</span>
+                <span class="stat-value" id="indexProgressCount">0 / 0</span>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Throughput</span>
+                <span class="stat-value" id="indexSpeed">0.0 img/s</span>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Time Per Image</span>
+                <span class="stat-value" id="indexTimePerImg">0.00 s</span>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">Elapsed / ETA</span>
+                <span class="stat-value" id="indexEta">0s / 0s</span>
+              </div>
+            </div>
+
+            <!-- Progress Bar -->
+            <div class="mac-progress-track">
+              <div class="mac-progress-fill" id="indexProgressBar" style="width: 0%"></div>
+            </div>
+
+            <!-- 48-Node Visual Processing Map -->
+            <div class="node-map-container">
+              <div class="node-map-header">
+                <span>Distributed Pipeline Map (48 Chunks)</span>
+                <div class="node-legend">
+                  <span class="legend-item"><span class="dot completed"></span> Completed</span>
+                  <span class="legend-item"><span class="dot active"></span> Processing</span>
+                  <span class="legend-item"><span class="dot pending"></span> Pending</span>
+                </div>
+              </div>
+              <div class="node-grid-48" id="nodeGrid48">
+                <!-- 48 dynamic node spans generated by JS -->
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: User Portal - Find My Photos (Face Matching) -->
+      <section id="userFindMePanel" class="feature-panel" style="display:none">
+        <div class="panel-card">
+          <div class="card-header">
+            <h2>Find My Photos</h2>
+            <span class="status-badge active">Facial Recognition</span>
+          </div>
+          <p class="panel-desc">Upload a clear front-facing portrait or selfie. Our neural face engine will match your facial vector across the entire photo database.</p>
+          
+          <div class="user-find-dropzone" id="userFindDropzone">
+            <input type="file" id="userFindFileInput" accept="image/*" style="display:none">
+            <div class="dropzone-prompt" id="userFindPrompt">
+              <svg class="icon drop-icon-lg" viewBox="0 0 24 24"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              <p>Click or drag & drop your <strong>reference portrait / selfie</strong> here</p>
+              <span class="subtext">JPG, PNG, WebP up to 20 MB</span>
+            </div>
+            <div class="dropzone-preview" id="userFindPreview" style="display:none">
+              <img id="userFindThumb" class="ref-face-preview" src="" alt="Reference face preview">
+              <div class="preview-info">
+                <span id="userFindFileName" class="file-name">portrait.jpg</span>
+                <span class="preview-badge-blue">Reference Face Ready</span>
+              </div>
+            </div>
+          </div>
+          <div class="panel-action-bar">
+            <button id="runUserFindMeBtn" class="mac-btn primary lg">Match My Face</button>
+            <button id="clearUserFindBtn" class="mac-btn secondary">Clear</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: User Portal - My Uploads Management -->
+      <section id="userPhotosPanel" class="feature-panel" style="display:none">
+        <div class="panel-card">
+          <div class="card-header">
+            <h2>My Uploaded Photos</h2>
+            <button id="userUploadTriggerBtn" class="mac-btn primary sm">+ Upload New Photos</button>
+            <input type="file" id="userPhotoUploadInput" accept="image/*" multiple style="display:none">
+          </div>
+          <p class="panel-desc">Personal photos you have uploaded. Each photo is indexed with AI so you and your group can search and discover matches.</p>
+          
+          <div id="userUploadsEmpty" class="empty-state-sm" style="display:none">
+            <p>You have not uploaded any photos yet. Click <strong>+ Upload New Photos</strong> to begin.</p>
+          </div>
+          <div class="photo-grid user-photo-grid" id="userPhotoGrid">
+            <!-- Dynamic personal photo cards -->
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: Diagnostics Panel -->
+      <section id="diagnosticsPanel" class="feature-panel" style="display:none">
+        <div class="panel-card">
+          <div class="card-header">
+            <h2>Hardware & Database Diagnostics</h2>
+            <button id="refreshDiagBtn" class="mac-btn sm secondary">Refresh</button>
+          </div>
+          <div class="diag-table-container">
+            <table class="mac-table" id="diagnosticsTable">
+              <thead>
+                <tr>
+                  <th>Component / Metric</th>
+                  <th>Observed Status</th>
+                </tr>
+              </thead>
+              <tbody id="diagnosticsTbody">
+                <tr><td colspan="2" class="loading-cell">Loading diagnostics...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: Photo Gallery Grid -->
+      <div id="galleryView" class="gallery-scroll-area">
+        <!-- Results notification banner (when filtering or searching) -->
+        <div id="searchInfoBar" class="search-info-bar" style="display:none">
+          <span id="searchInfoText">Showing search results</span>
+          <div class="search-info-actions">
+            <button id="startSlideshowBtn" class="mac-btn sm secondary slideshow-trigger-btn" title="Start Fullscreen Slideshow for these results">
+              <svg class="icon" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+              <span id="startSlideshowLabel">Slideshow</span>
+            </button>
+            <button id="clearSearchBtn" class="mac-btn sm ghost">Clear Results</button>
+          </div>
+        </div>
+
+        <div class="photo-grid" id="photoGrid">
+          <!-- Dynamic photo cards inserted here -->
+        </div>
+
+        <!-- Empty / Loading State -->
+        <div id="galleryEmptyState" class="empty-state" style="display:none">
+          <svg class="icon empty-icon" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
+          <h3 id="emptyTitle">No Photos Found</h3>
+          <p id="emptyMessage">Try adjusting your search query or tag filter.</p>
+        </div>
+      </div>
+    </main>
+
+    <!-- Right Inspector Panel -->
+    <aside class="mac-inspector collapsed" id="macInspector" aria-label="Photo inspector">
+      <div class="inspector-header">
+        <span class="inspector-title">Inspector</span>
+        <button id="closeInspectorBtn" class="icon-btn subtle" title="Collapse Inspector">✕</button>
+      </div>
+
+      <div class="inspector-content" id="inspectorContent">
+        <!-- When no photo selected -->
+        <div id="inspectorEmpty" class="inspector-placeholder">
+          <svg class="icon" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></svg>
+          <p>Select any photo to inspect metadata, faces, tags, and notes.</p>
+        </div>
+
+        <!-- When photo selected -->
+        <div id="inspectorDetails" style="display:none">
+          <div class="inspector-preview-box">
+            <img id="inspImg" src="" alt="Photo preview" class="inspector-preview-img">
+            <div id="inspDriveBadge" class="preview-badge drive-mounted">Mounted</div>
+          </div>
+
+          <div class="inspector-section">
+            <h3 id="inspFilename" class="insp-filename">filename.jpg</h3>
+            <p id="inspFolder" class="insp-folder">/folder/path</p>
+          </div>
+
+          <div class="inspector-section">
+            <div class="detail-row">
+              <span class="detail-label">Resolution</span>
+              <span class="detail-val" id="inspDimensions">0 x 0</span>
+            </div>
+            <div class="detail-row">
+              <span class="detail-label">File Size</span>
+              <span class="detail-val" id="inspSize">0 KB</span>
+            </div>
+            <div class="detail-row">
+              <span class="detail-label">Semantic AI</span>
+              <span class="detail-val" id="inspSemanticState">Indexed</span>
+            </div>
+            <div class="detail-row">
+              <span class="detail-label">Faces Detected</span>
+              <span class="detail-val" id="inspFaceCount">0 faces</span>
+            </div>
+          </div>
+
+          <!-- Detected Faces Box -->
+          <div class="inspector-section" id="inspFacesSection">
+            <label class="form-label">Detected Faces</label>
+            <div id="inspFacesList" class="faces-chip-list">
+              <!-- Face action chips -->
+            </div>
+          </div>
+
+          <!-- Tags Editor -->
+          <div class="inspector-section">
+            <label class="form-label">Tags</label>
+            <div class="tag-chips-container" id="inspTagChips">
+              <!-- Interactive tag chips -->
+            </div>
+            <div class="tag-add-box">
+              <input type="text" id="inspNewTagInput" class="mac-input sm" placeholder="Add tag + Enter...">
+              <button id="inspAddTagBtn" class="mac-btn sm secondary">Add</button>
+            </div>
+          </div>
+
+          <!-- Notes Editor -->
+          <div class="inspector-section">
+            <label class="form-label" for="inspNotesTextarea">Notes</label>
+            <textarea id="inspNotesTextarea" class="mac-textarea" rows="3" placeholder="Add personal note or description..."></textarea>
+            <div class="notes-footer">
+              <span id="notesSavedIndicator" class="saved-indicator">Saved</span>
+              <button id="saveNotesBtn" class="mac-btn sm primary">Save Notes</button>
+            </div>
+          </div>
+
+          <!-- Actions -->
+          <div class="inspector-section inspector-actions">
+            <button id="findSimilarSemanticBtn" class="mac-btn secondary full-width">Find Visually Similar</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Bulk Tag Modal Dialog -->
+  <dialog id="bulkTagModal" class="mac-modal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Bulk Add Tags</h3>
+        <button class="icon-btn" onclick="document.getElementById('bulkTagModal').close()">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="bulkModalDesc">Add tags to selected photos:</p>
+        <input type="text" id="bulkTagsInput" class="mac-input" placeholder="e.g. Vacation, Family, 2024 (comma-separated)">
+      </div>
+      <div class="modal-footer">
+        <button class="mac-btn secondary" onclick="document.getElementById('bulkTagModal').close()">Cancel</button>
+        <button id="confirmBulkTagBtn" class="mac-btn primary">Apply Tags</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- User Authentication Modal Dialog (Sign In / Register) -->
+  <dialog id="authModal" class="mac-modal">
+    <div class="modal-card auth-modal-card">
+      <div class="modal-header">
+        <h3 id="authModalTitle">Sign In to MyMulMe</h3>
+        <button class="icon-btn" onclick="document.getElementById('authModal').close()">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="auth-tabs">
+          <button type="button" class="auth-tab active" id="tabSignIn">Sign In</button>
+          <button type="button" class="auth-tab" id="tabRegister">Register</button>
+        </div>
+        
+        <form id="authForm" onsubmit="return false;">
+          <div class="form-group" id="fullNameGroup" style="display:none">
+            <label for="authFullName">Full Name</label>
+            <input type="text" id="authFullName" class="mac-input" placeholder="e.g. Jane Doe">
+          </div>
+          <div class="form-group">
+            <label for="authUsername">Username</label>
+            <input type="text" id="authUsername" class="mac-input" placeholder="Enter username..." autocomplete="username">
+          </div>
+          <div class="form-group">
+            <label for="authPassword">Password</label>
+            <input type="password" id="authPassword" class="mac-input" placeholder="Enter password..." autocomplete="current-password">
+          </div>
+          <div id="authErrorMsg" class="auth-error-msg" style="display:none"></div>
+        </form>
+      </div>
+      <div class="modal-footer">
+        <button class="mac-btn secondary" onclick="document.getElementById('authModal').close()">Cancel</button>
+        <button id="authSubmitBtn" class="mac-btn primary">Sign In</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Fullscreen Photo Slideshow & Lightbox -->
+  <div id="slideshowOverlay" class="slideshow-overlay" style="display:none">
+    <!-- Auto-advance progress indicator line -->
+    <div class="slideshow-progress-line" id="slideshowProgressLine"></div>
+
+    <!-- Top Floating Toolbar -->
+    <div class="slideshow-top-bar">
+      <div class="slideshow-meta">
+        <span class="slideshow-counter" id="slideshowCounter">1 of 100</span>
+        <span class="slideshow-filename" id="slideshowFilename">photo.jpg</span>
+        <span class="slideshow-score-badge" id="slideshowScoreBadge" style="display:none">Match: 98%</span>
+      </div>
+
+      <div class="slideshow-controls">
+        <button id="slideshowPlayPauseBtn" class="slideshow-btn primary-action" title="Play / Pause Slideshow (Space)">
+          <svg class="icon icon-play" id="slideshowPlayIcon" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+          <svg class="icon icon-pause" id="slideshowPauseIcon" viewBox="0 0 24 24" style="display:none"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+          <span id="slideshowPlayText">Play</span>
+        </button>
+        <div class="slideshow-speed-selector">
+          <button class="speed-btn active" data-speed="3500">3.5s</button>
+          <button class="speed-btn" data-speed="5000">5s</button>
+          <button class="speed-btn" data-speed="8000">8s</button>
+        </div>
+        <button id="slideshowFullscreenBtn" class="slideshow-btn icon-only" title="Toggle Fullscreen (F)">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+        </button>
+        <button id="closeSlideshowBtn" class="slideshow-btn close-btn" title="Close Slideshow (Esc)">✕</button>
+      </div>
+    </div>
+
+    <!-- Center Stage with Nav Buttons -->
+    <div class="slideshow-stage">
+      <button id="slideshowPrevBtn" class="slideshow-arrow prev" title="Previous Photo (Left Arrow)">◀</button>
+      <div class="slideshow-img-container">
+        <img id="slideshowImg" class="slideshow-img" src="" alt="Slideshow photo">
+      </div>
+      <button id="slideshowNextBtn" class="slideshow-arrow next" title="Next Photo (Right Arrow)">▶</button>
+    </div>
+
+    <!-- Bottom Filmstrip Carousel -->
+    <div class="slideshow-filmstrip-bar">
+      <div class="slideshow-filmstrip" id="slideshowFilmstrip">
+        <!-- Dynamic mini-thumbnails for fast scrubbing -->
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
