@@ -5,9 +5,16 @@ import json
 import logging
 from pathlib import Path
 from typing import Dict, Any, List, Optional
+from PIL import Image
 from mymulme.db import DB
 from mymulme.image_utils import compute_dhash, hamming_distance
-from mymulme.config import THUMB_DIR
+from mymulme.config import (
+    THUMB_DIR,
+    MASKRCNN_MODEL_ID,
+    MASKRCNN_WEIGHTS,
+    MASKRCNN_WEIGHTS_VERSION,
+)
+from mymulme.models import associate_faces_with_objects
 
 LOGGER = logging.getLogger(__name__)
 
@@ -168,3 +175,260 @@ class HashBackfillJob:
             self.stage = "completed"
 
 BACKFILL_JOB = HashBackfillJob()
+
+
+class SceneAnalysisJob:
+    def __init__(self, photo_id: int):
+        self.photo_id = photo_id
+        self.status = "queued"
+        self.error_text: Optional[str] = None
+        self.source_quality: str = "original"
+        self.done_event = threading.Event()
+        self.result: Optional[dict] = None
+
+    def wait(self, timeout: Optional[float] = None) -> bool:
+        return self.done_event.wait(timeout=timeout)
+
+
+class SceneAnalysisManager:
+    """Coordinates on-demand scene analyses with job deduplication, GPU single-worker locking, and caching."""
+
+    def __init__(self):
+        self._lock = threading.RLock()
+        self._gpu_lock = threading.Lock()
+        self._in_flight: Dict[int, SceneAnalysisJob] = {}
+
+    def get_analysis_payload(self, photo_id: int, db: DB) -> dict:
+        """Return the current analysis state or complete payload for photo_id."""
+        with self._lock:
+            if photo_id in self._in_flight:
+                job = self._in_flight[photo_id]
+                return {
+                    "photo_id": photo_id,
+                    "status": job.status,
+                    "job_state": job.status,
+                    "cached": False,
+                    "source_quality": job.source_quality,
+                    "model_metadata": {
+                        "model_id": MASKRCNN_MODEL_ID,
+                        "model_version": MASKRCNN_WEIGHTS_VERSION,
+                    },
+                }
+
+        photo_row = db.photo(photo_id)
+        if not photo_row:
+            return {
+                "photo_id": photo_id,
+                "status": "error",
+                "job_state": "error",
+                "cached": False,
+                "error_text": "Photo not found.",
+            }
+
+        rec = db.get_scene_analysis(photo_id)
+        if not rec:
+            return {
+                "photo_id": photo_id,
+                "status": "idle",
+                "job_state": "idle",
+                "cached": False,
+            }
+
+        status = rec["status"]
+        if status == "error":
+            return {
+                "photo_id": photo_id,
+                "status": "error",
+                "job_state": "error",
+                "cached": False,
+                "error_text": rec["error_text"] or "Previous analysis failed.",
+            }
+
+        if status in ("queued", "analyzing"):
+            return {
+                "photo_id": photo_id,
+                "status": status,
+                "job_state": status,
+                "cached": False,
+                "source_quality": rec["source_quality"],
+                "model_metadata": {
+                    "model_id": rec["model_id"],
+                    "model_version": rec["model_version"],
+                },
+            }
+
+        if status == "complete":
+            # Verify cache validity: photo mtime_ns / file_size and model_version
+            cur_sig = f"{photo_row['mtime_ns']}:{photo_row['file_size']}"
+            if rec["source_signature"] != cur_sig or rec["model_version"] != MASKRCNN_WEIGHTS_VERSION:
+                # Stale cache
+                return {
+                    "photo_id": photo_id,
+                    "status": "idle",
+                    "job_state": "idle",
+                    "cached": False,
+                }
+
+            objects = db.get_scene_objects(photo_id)
+            faces = db.faces_for(photo_id)
+            img_w = rec["image_width"] or photo_row["width"] or 1
+            img_h = rec["image_height"] or photo_row["height"] or 1
+
+            object_overlays = []
+            for obj in objects:
+                bbox = json.loads(obj["bbox_json"]) if isinstance(obj["bbox_json"], str) else obj["bbox_json"]
+                poly = json.loads(obj["polygon_json"]) if isinstance(obj["polygon_json"], str) else obj["polygon_json"]
+                object_overlays.append({
+                    "object_id": int(obj["id"]),
+                    "class_id": int(obj["class_id"]),
+                    "label": str(obj["label"]),
+                    "confidence": float(obj["confidence"]),
+                    "bbox": bbox,
+                    "polygon": poly,
+                    "area_ratio": float(obj["area_ratio"]),
+                })
+
+            face_overlays = associate_faces_with_objects(faces, img_w, img_h, objects)
+
+            return {
+                "photo_id": photo_id,
+                "status": "complete",
+                "job_state": "complete",
+                "cached": True,
+                "source_quality": rec["source_quality"],
+                "model_metadata": {
+                    "model_id": rec["model_id"],
+                    "model_version": rec["model_version"],
+                },
+                "image_width": img_w,
+                "image_height": img_h,
+                "face_overlays": face_overlays,
+                "object_overlays": object_overlays,
+            }
+
+        return {
+            "photo_id": photo_id,
+            "status": "idle",
+            "job_state": "idle",
+            "cached": False,
+        }
+
+    def start_analysis(self, photo_id: int, db: DB, coordinator, wait: bool = False, force: bool = False) -> tuple[dict, bool]:
+        """Start an on-demand analysis or return valid cache."""
+        if not force:
+            payload = self.get_analysis_payload(photo_id, db)
+            if payload["status"] == "complete" and payload.get("cached"):
+                return payload, True
+
+        with self._lock:
+            if photo_id in self._in_flight:
+                job = self._in_flight[photo_id]
+            else:
+                photo_row = db.photo(photo_id)
+                if not photo_row:
+                    raise ValueError(f"Photo {photo_id} does not exist.")
+
+                job = SceneAnalysisJob(photo_id)
+                self._in_flight[photo_id] = job
+                db.set_scene_analysis_status(
+                    photo_id=photo_id,
+                    status="queued",
+                    model_id=MASKRCNN_MODEL_ID,
+                    model_version=MASKRCNN_WEIGHTS_VERSION,
+                    source_signature=f"{photo_row['mtime_ns']}:{photo_row['file_size']}",
+                )
+
+                t = threading.Thread(
+                    target=self._execute_analysis,
+                    args=(job, db, coordinator),
+                    daemon=True,
+                    name=f"SceneAnalysis-{photo_id}",
+                )
+                t.start()
+
+        if wait:
+            job.wait(timeout=60)
+            return self.get_analysis_payload(photo_id, db), False
+
+        return {
+            "photo_id": photo_id,
+            "status": job.status,
+            "job_state": job.status,
+            "cached": False,
+            "source_quality": job.source_quality,
+            "model_metadata": {
+                "model_id": MASKRCNN_MODEL_ID,
+                "model_version": MASKRCNN_WEIGHTS_VERSION,
+            },
+        }, False
+
+    def _execute_analysis(self, job: SceneAnalysisJob, db: DB, coordinator):
+        photo_id = job.photo_id
+        try:
+            # GPU Mutual exclusion: only one object GPU analysis runs at a time
+            with self._gpu_lock:
+                job.status = "analyzing"
+                db.set_scene_analysis_status(photo_id=photo_id, status="analyzing")
+
+                photo_row = db.photo(photo_id)
+                if not photo_row:
+                    raise RuntimeError("Photo record not found in database.")
+
+                # Resolve image source: original preferred, thumbnail fallback
+                orig_path = Path(photo_row["path"])
+                thumb_path = THUMB_DIR / f"{photo_id}.jpg"
+
+                source_quality = "original"
+                img = None
+                if orig_path.exists() and orig_path.is_file():
+                    try:
+                        img = Image.open(orig_path)
+                        img.load()
+                        source_quality = "original"
+                    except Exception as e:
+                        LOGGER.warning("Could not open original photo %s: %s", orig_path, e)
+                        img = None
+
+                if img is None:
+                    if thumb_path.exists() and thumb_path.is_file():
+                        img = Image.open(thumb_path)
+                        img.load()
+                        source_quality = "thumbnail"
+                    else:
+                        raise RuntimeError("Neither original photo nor cached thumbnail could be accessed.")
+
+                job.source_quality = source_quality
+                orig_w, orig_h = img.size
+
+                # Segment image using coordinator
+                detected_w, detected_h, objects = coordinator.segment_image(img)
+
+                # Save analysis to database
+                sig = f"{photo_row['mtime_ns']}:{photo_row['file_size']}"
+                analysis_id = db.save_scene_analysis(
+                    photo_id=photo_id,
+                    model_id=MASKRCNN_MODEL_ID,
+                    model_version=MASKRCNN_WEIGHTS_VERSION,
+                    source_signature=sig,
+                    source_quality=source_quality,
+                    status="complete",
+                    error_text=None,
+                    image_width=orig_w,
+                    image_height=orig_h,
+                    objects=objects,
+                )
+                job.status = "complete"
+
+        except Exception as exc:
+            LOGGER.error("Scene analysis failed for photo %s", photo_id, exc_info=exc)
+            job.status = "error"
+            safe_msg = f"Analysis failed: {str(exc)[:120]}"
+            job.error_text = safe_msg
+            db.set_scene_analysis_status(photo_id=photo_id, status="error", error_text=safe_msg)
+        finally:
+            job.done_event.set()
+            with self._lock:
+                self._in_flight.pop(photo_id, None)
+
+
+SCENE_MANAGER = SceneAnalysisManager()

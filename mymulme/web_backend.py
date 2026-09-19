@@ -39,6 +39,9 @@ from .config import (
     WEB_PORT,
     WEB_STATIC_DIR,
     is_external_drive_mounted,
+    MASKRCNN_MODEL_ID,
+    MASKRCNN_WEIGHTS,
+    MASKRCNN_WEIGHTS_VERSION,
 )
 from .db import DB
 from .diagnostics import collect_diagnostics
@@ -46,6 +49,7 @@ from .logging_config import LOGGER
 from .model_coordinator import COORDINATOR
 from .models import l2norm
 from .search import SearchEngine
+from .tasks import SCENE_MANAGER
 
 # Ensure required runtime directories exist
 THUMB_DIR.mkdir(parents=True, exist_ok=True)
@@ -369,6 +373,13 @@ class UserRegisterRequest(BaseModel):
     full_name: str = Field(default="", max_length=100)
 
 
+class SubjectSearchRequest(BaseModel):
+    photo_id: int = Field(..., ge=1)
+    subject_type: str = Field(..., pattern="^(face|object)$")
+    subject_id: int = Field(..., ge=1)
+    k: int = Field(default=50, ge=1, le=200)
+
+
 # --- Utilities ---
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # 20 MB limit
 MAX_PIXELS = 50_000_000  # 50 Megapixels max decompression bomb safety
@@ -501,7 +512,12 @@ async def get_status():
     """Retrieve system diagnostics, hardware status, and database statistics."""
     def _collect():
         db = get_db()
-        diag = collect_diagnostics(db)
+        diag = collect_diagnostics(
+            db,
+            jina=getattr(COORDINATOR, "_jina", None),
+            face=getattr(COORDINATOR, "_face", None),
+            seg=getattr(COORDINATOR, "_seg", None),
+        )
         drive_mounted = is_external_drive_mounted()
         stats = db.stats()
         return {
@@ -772,6 +788,208 @@ async def search_face_json(req: FaceSearchRequest):
                     "thumb_url": f"/api/photos/{pid}/thumbnail",
                 })
         return {"source": source_info, "count": len(results), "results": results}
+
+    return await asyncio.to_thread(_search)
+
+
+@app.post("/api/photos/{photo_id}/scene-analysis")
+async def trigger_scene_analysis(
+    photo_id: int,
+    wait: bool = Query(default=False),
+    force: bool = Query(default=False),
+):
+    """Start on-demand scene analysis or return valid cache."""
+    def _run():
+        db = get_db()
+        photo = db.photo(photo_id)
+        if not photo:
+            raise HTTPException(status_code=404, detail="Photo not found.")
+
+        payload, is_cached = SCENE_MANAGER.start_analysis(photo_id, db, COORDINATOR, wait=wait, force=force)
+        res = {
+            "photo_id": photo_id,
+            "status": payload.get("status", "queued"),
+            "job_state": payload.get("job_state", payload.get("status", "queued")),
+            "cached": is_cached,
+            "source_quality": payload.get("source_quality", "original"),
+            "model_metadata": payload.get("model_metadata", {
+                "model_id": MASKRCNN_MODEL_ID,
+                "model_version": MASKRCNN_WEIGHTS_VERSION,
+            }),
+        }
+        if payload.get("status") == "complete":
+            for k in ("image_width", "image_height", "face_overlays", "object_overlays"):
+                if k in payload:
+                    res[k] = payload[k]
+        elif payload.get("status") == "error":
+            res["error_text"] = payload.get("error_text", "Analysis failed.")
+        return res
+
+    return await asyncio.to_thread(_run)
+
+
+@app.get("/api/photos/{photo_id}/scene-analysis")
+async def get_scene_analysis_status(photo_id: int):
+    """Retrieve scene analysis status (idle/queued/analyzing/complete/error) and complete overlay payload."""
+    def _fetch():
+        db = get_db()
+        photo = db.photo(photo_id)
+        if not photo:
+            raise HTTPException(status_code=404, detail="Photo not found.")
+
+        payload = SCENE_MANAGER.get_analysis_payload(photo_id, db)
+        return payload
+
+    return await asyncio.to_thread(_fetch)
+
+
+@app.post("/api/search/subject")
+async def search_subject(req: SubjectSearchRequest):
+    """Search library photos by selected face or object subject."""
+    def _search():
+        db = get_db()
+        photo = db.photo(req.photo_id)
+        if not photo:
+            raise HTTPException(status_code=404, detail="Photo not found.")
+
+        searcher = get_searcher()
+        from mymulme.search import deduplicate_results
+
+        if req.subject_type == "face":
+            # Reuses stored InsightFace embedding and visibility-aware face search
+            face_row = db.conn.execute(
+                "SELECT id, photo_id, face_no, bbox, embedding, dim, det_score FROM faces WHERE id=? AND photo_id=?",
+                (req.subject_id, req.photo_id),
+            ).fetchone()
+            if not face_row:
+                raise HTTPException(status_code=404, detail="Face not found for this photo.")
+
+            face_vec = np.frombuffer(face_row["embedding"], dtype=np.float32, count=face_row["dim"])
+            cand_k = max(req.k * 3, 100)
+            multi_hits = searcher.multi_search(
+                face_vec=face_vec,
+                k=cand_k,
+                weights={"face": 1.0, "semantic": 0.0, "expression": 0.0, "color": 0.0},
+            )
+
+            formatted_hits = [(h["photo_id"], h["final_score"]) for h in multi_hits]
+            deduped_hits, _ = deduplicate_results(formatted_hits, db)
+            deduped_hits = deduped_hits[:req.k]
+
+            results = []
+            for pid, score in deduped_hits:
+                r = db.photo(pid)
+                if r:
+                    results.append({
+                        "id": pid,
+                        "score": round(float(score), 4),
+                        "filename": r["filename"],
+                        "folder": r["folder"],
+                        "width": r["width"],
+                        "height": r["height"],
+                        "notes": r["notes"] or "",
+                        "tags": db.tags_for(pid),
+                        "thumb_url": f"/api/photos/{pid}/thumbnail",
+                    })
+
+            raw_bbox = json.loads(face_row["bbox"]) if face_row["bbox"] else []
+            subject_meta = {
+                "photo_id": req.photo_id,
+                "subject_type": "face",
+                "subject_id": req.subject_id,
+                "face_no": int(face_row["face_no"]),
+                "confidence": float(face_row["det_score"] or 0.0),
+                "bbox": raw_bbox,
+            }
+            return {
+                "subject": subject_meta,
+                "count": len(results),
+                "results": results,
+            }
+
+        elif req.subject_type == "object":
+            # Crop the selected object from original or cached thumbnail,
+            # obtain Jina image embedding, combine with detected label text embedding,
+            # search existing semantic photo vectors, then apply duplicate suppression.
+            obj = db.get_scene_object(req.subject_id, photo_id=req.photo_id)
+            if not obj:
+                raise HTTPException(status_code=404, detail="Object not found for this photo.")
+
+            bbox = json.loads(obj["bbox_json"]) if isinstance(obj["bbox_json"], str) else obj["bbox_json"]
+            label = str(obj["label"])
+            conf = float(obj["confidence"])
+
+            # Resolve image source
+            orig_path = Path(photo["path"])
+            thumb_path = THUMB_DIR / f"{req.photo_id}.jpg"
+            img = None
+            if orig_path.exists() and orig_path.is_file():
+                try:
+                    img = Image.open(orig_path)
+                    img.load()
+                except Exception:
+                    img = None
+            if img is None:
+                if thumb_path.exists() and thumb_path.is_file():
+                    img = Image.open(thumb_path)
+                    img.load()
+                else:
+                    raise HTTPException(status_code=404, detail="Source image unavailable for crop.")
+
+            img_w, img_h = img.size
+            cx1 = max(0, min(img_w - 1, int(round(bbox[0] * img_w))))
+            cy1 = max(0, min(img_h - 1, int(round(bbox[1] * img_h))))
+            cx2 = max(cx1 + 1, min(img_w, int(round(bbox[2] * img_w))))
+            cy2 = max(cy1 + 1, min(img_h, int(round(bbox[3] * img_h))))
+
+            cropped = img.crop((cx1, cy1, cx2, cy2))
+
+            label_vec = np.asarray(COORDINATOR.encode_text(label), dtype=np.float32)
+            try:
+                img_vec = np.asarray(COORDINATOR.encode_pil_image(cropped), dtype=np.float32)
+                if not np.all(np.isfinite(img_vec)):
+                    raise ValueError("object crop produced a non-finite embedding")
+                combined_vec = l2norm(0.6 * img_vec + 0.4 * label_vec)
+            except Exception as exc:
+                # Some very small or low-detail crops produce NaNs in Jina CLIP v2.
+                # The COCO label remains a useful, deterministic retrieval query and
+                # keeps subject search operational instead of returning no results.
+                LOGGER.warning("Object crop embedding unavailable; using label-only search: %s", exc)
+                combined_vec = l2norm(label_vec)
+
+            hits = searcher.semantic_search(combined_vec, k=req.k * 3)
+            deduped_hits, _ = deduplicate_results(hits, db)
+            deduped_hits = deduped_hits[:req.k]
+
+            results = []
+            for pid, score in deduped_hits:
+                r = db.photo(pid)
+                if r:
+                    results.append({
+                        "id": pid,
+                        "score": round(float(score), 4),
+                        "filename": r["filename"],
+                        "folder": r["folder"],
+                        "width": r["width"],
+                        "height": r["height"],
+                        "notes": r["notes"] or "",
+                        "tags": db.tags_for(pid),
+                        "thumb_url": f"/api/photos/{pid}/thumbnail",
+                    })
+
+            subject_meta = {
+                "photo_id": req.photo_id,
+                "subject_type": "object",
+                "subject_id": req.subject_id,
+                "label": label,
+                "confidence": conf,
+                "bbox": bbox,
+            }
+            return {
+                "subject": subject_meta,
+                "count": len(results),
+                "results": results,
+            }
 
     return await asyncio.to_thread(_search)
 

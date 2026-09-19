@@ -85,5 +85,13 @@ WEB_PORT = int(os.environ.get("MYMULME_PORT", "8000"))
 
 # Expression model
 EXPRESSION_MODEL_ID = "dima806/facial_emotions_image_detection"
-EXPRESSION_MODEL_REVISION = "747cf16692eea925b54b7b543cf436848128b68d" # Will try to find exact revision if required. Let's pin to a known revision? 
-# I can just set it to main for now, or look it up.
+EXPRESSION_MODEL_REVISION = "747cf16692eea925b54b7b543cf436848128b68d"
+
+# Mask R-CNN Instance Segmentation Model (Scene Explorer)
+MASKRCNN_MODEL_ID = "torchvision/maskrcnn_resnet50_fpn_v2"
+MASKRCNN_WEIGHTS = "MaskRCNN_ResNet50_FPN_V2_Weights.DEFAULT"
+MASKRCNN_WEIGHTS_VERSION = "COCO_V1.1"
+MASKRCNN_WEIGHTS_URL = "https://download.pytorch.org/models/maskrcnn_resnet50_fpn_v2_coco-73cbd019.pth"
+MASKRCNN_CONF_THRESHOLD = 0.55
+MASKRCNN_MAX_OBJECTS = 30
+MASKRCNN_INPUT_MAX_SIZE = 1280

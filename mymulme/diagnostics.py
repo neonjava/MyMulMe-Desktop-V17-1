@@ -9,6 +9,7 @@ from typing import Dict
 from .config import (
     APP_VERSION, DB_PATH, INSIGHTFACE_MODEL, JINA_CODE_REVISION,
     JINA_MODEL_ID, JINA_MODEL_REVISION, EXPRESSION_MODEL_ID, EXPRESSION_MODEL_REVISION,
+    MASKRCNN_MODEL_ID, MASKRCNN_WEIGHTS, MASKRCNN_WEIGHTS_VERSION, MASKRCNN_WEIGHTS_URL,
 )
 
 
@@ -16,7 +17,7 @@ def _gib(value: int | float) -> str:
     return f"{float(value) / (1024 ** 3):.1f} GB"
 
 
-def collect_diagnostics(db, jina=None, face=None) -> Dict[str, str]:
+def collect_diagnostics(db, jina=None, face=None, seg=None) -> Dict[str, str]:
     result: Dict[str, str] = {
         "Application": f"MyMulMe Desktop V{APP_VERSION}",
         "Operating system": f"{platform.system()} {platform.release()} ({platform.machine()})",
@@ -31,6 +32,10 @@ def collect_diagnostics(db, jina=None, face=None) -> Dict[str, str]:
         "Jina runtime": getattr(jina, "runtime_description", "not loaded") if jina else "not loaded",
         "InsightFace model": INSIGHTFACE_MODEL,
         "InsightFace provider": getattr(face, "provider", None) or "not loaded",
+        "Mask R-CNN model": MASKRCNN_MODEL_ID,
+        "Mask R-CNN weights": f"{MASKRCNN_WEIGHTS} ({MASKRCNN_WEIGHTS_VERSION})",
+        "Mask R-CNN weights URL": MASKRCNN_WEIGHTS_URL,
+        "Mask R-CNN runtime": getattr(seg, "runtime_description", "not loaded") if seg else "not loaded",
     }
     try:
         import psutil

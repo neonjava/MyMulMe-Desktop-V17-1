@@ -95,6 +95,39 @@ CREATE TABLE IF NOT EXISTS user_photos (
 );
 CREATE INDEX IF NOT EXISTS idx_user_photos_user ON user_photos(user_id);
 CREATE INDEX IF NOT EXISTS idx_user_photos_photo ON user_photos(photo_id);
+
+CREATE TABLE IF NOT EXISTS scene_analyses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    photo_id INTEGER NOT NULL UNIQUE,
+    model_id TEXT NOT NULL,
+    model_version TEXT NOT NULL,
+    source_signature TEXT NOT NULL,
+    source_quality TEXT NOT NULL,
+    status TEXT NOT NULL,
+    error_text TEXT,
+    image_width INTEGER,
+    image_height INTEGER,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    FOREIGN KEY(photo_id) REFERENCES photos(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_scene_analyses_photo ON scene_analyses(photo_id);
+
+CREATE TABLE IF NOT EXISTS scene_objects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    analysis_id INTEGER NOT NULL,
+    photo_id INTEGER NOT NULL,
+    class_id INTEGER NOT NULL,
+    label TEXT NOT NULL,
+    confidence REAL NOT NULL,
+    bbox_json TEXT NOT NULL,
+    polygon_json TEXT NOT NULL,
+    area_ratio REAL NOT NULL,
+    FOREIGN KEY(analysis_id) REFERENCES scene_analyses(id) ON DELETE CASCADE,
+    FOREIGN KEY(photo_id) REFERENCES photos(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_scene_objects_analysis ON scene_objects(analysis_id);
+CREATE INDEX IF NOT EXISTS idx_scene_objects_photo ON scene_objects(photo_id);
 """
 
 MIGRATION_COLUMNS = {
@@ -174,6 +207,43 @@ class DB:
         self.conn.execute("INSERT OR IGNORE INTO _db_state (key, version) VALUES ('semantic', 1)")
         self.conn.execute("INSERT OR IGNORE INTO _db_state (key, version) VALUES ('face', 1)")
 
+        # Add additive scene analysis tables
+        self.conn.execute(
+            """CREATE TABLE IF NOT EXISTS scene_analyses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                photo_id INTEGER NOT NULL UNIQUE,
+                model_id TEXT NOT NULL,
+                model_version TEXT NOT NULL,
+                source_signature TEXT NOT NULL,
+                source_quality TEXT NOT NULL,
+                status TEXT NOT NULL,
+                error_text TEXT,
+                image_width INTEGER,
+                image_height INTEGER,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                FOREIGN KEY(photo_id) REFERENCES photos(id) ON DELETE CASCADE
+            )"""
+        )
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_scene_analyses_photo ON scene_analyses(photo_id)")
+        self.conn.execute(
+            """CREATE TABLE IF NOT EXISTS scene_objects (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                analysis_id INTEGER NOT NULL,
+                photo_id INTEGER NOT NULL,
+                class_id INTEGER NOT NULL,
+                label TEXT NOT NULL,
+                confidence REAL NOT NULL,
+                bbox_json TEXT NOT NULL,
+                polygon_json TEXT NOT NULL,
+                area_ratio REAL NOT NULL,
+                FOREIGN KEY(analysis_id) REFERENCES scene_analyses(id) ON DELETE CASCADE,
+                FOREIGN KEY(photo_id) REFERENCES photos(id) ON DELETE CASCADE
+            )"""
+        )
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_scene_objects_analysis ON scene_objects(analysis_id)")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_scene_objects_photo ON scene_objects(photo_id)")
+
     @staticmethod
     def _file_state(path: str | Path):
         stat = Path(path).stat()
@@ -190,6 +260,8 @@ class DB:
             (photo_id,),
         )
         self.conn.execute("DELETE FROM faces WHERE photo_id=?", (photo_id,))
+        self.conn.execute("DELETE FROM scene_objects WHERE photo_id=?", (photo_id,))
+        self.conn.execute("DELETE FROM scene_analyses WHERE photo_id=?", (photo_id,))
 
     def add_photo(
         self, path: str, width=None, height=None, mtime=None,
@@ -649,4 +721,140 @@ class DB:
                 (user_id,),
             ).fetchall()
             return [r["photo_id"] for r in rows]
+
+    # --- Scene Analysis & Segmentation ---
+    def get_scene_analysis(self, photo_id: int) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM scene_analyses WHERE photo_id = ?", (photo_id,)
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_scene_objects(self, photo_id: int) -> List[Dict[str, Any]]:
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT * FROM scene_objects WHERE photo_id = ? ORDER BY id ASC", (photo_id,)
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_scene_object(self, object_id: int, photo_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            if photo_id is not None:
+                row = self.conn.execute(
+                    "SELECT * FROM scene_objects WHERE id = ? AND photo_id = ?", (object_id, photo_id)
+                ).fetchone()
+            else:
+                row = self.conn.execute(
+                    "SELECT * FROM scene_objects WHERE id = ?", (object_id,)
+                ).fetchone()
+            return dict(row) if row else None
+
+    def set_scene_analysis_status(
+        self,
+        photo_id: int,
+        status: str,
+        error_text: Optional[str] = None,
+        model_id: str = "",
+        model_version: str = "",
+        source_signature: str = "",
+        source_quality: str = "",
+        image_width: int = 0,
+        image_height: int = 0,
+    ):
+        now = time.time()
+        with self._lock:
+            existing = self.conn.execute(
+                "SELECT id FROM scene_analyses WHERE photo_id = ?", (photo_id,)
+            ).fetchone()
+            if existing:
+                self.conn.execute(
+                    """UPDATE scene_analyses SET
+                       status = ?, error_text = ?, updated_at = ?
+                       WHERE photo_id = ?""",
+                    (status, error_text, now, photo_id),
+                )
+            else:
+                self.conn.execute(
+                    """INSERT INTO scene_analyses (
+                       photo_id, model_id, model_version, source_signature,
+                       source_quality, status, error_text, image_width,
+                       image_height, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        photo_id, model_id, model_version, source_signature,
+                        source_quality, status, error_text, image_width,
+                        image_height, now, now,
+                    ),
+                )
+            self.conn.commit()
+
+    def save_scene_analysis(
+        self,
+        photo_id: int,
+        model_id: str,
+        model_version: str,
+        source_signature: str,
+        source_quality: str,
+        status: str,
+        error_text: Optional[str],
+        image_width: int,
+        image_height: int,
+        objects: List[Dict[str, Any]],
+    ) -> int:
+        import json
+        now = time.time()
+        with self._lock:
+            existing = self.conn.execute(
+                "SELECT id FROM scene_analyses WHERE photo_id = ?", (photo_id,)
+            ).fetchone()
+            if existing:
+                analysis_id = int(existing["id"])
+                self.conn.execute(
+                    """UPDATE scene_analyses SET
+                       model_id = ?, model_version = ?, source_signature = ?,
+                       source_quality = ?, status = ?, error_text = ?,
+                       image_width = ?, image_height = ?, updated_at = ?
+                       WHERE id = ?""",
+                    (
+                        model_id, model_version, source_signature, source_quality,
+                        status, error_text, image_width, image_height, now, analysis_id,
+                    ),
+                )
+                self.conn.execute("DELETE FROM scene_objects WHERE photo_id = ?", (photo_id,))
+            else:
+                cur = self.conn.execute(
+                    """INSERT INTO scene_analyses (
+                       photo_id, model_id, model_version, source_signature,
+                       source_quality, status, error_text, image_width,
+                       image_height, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        photo_id, model_id, model_version, source_signature,
+                        source_quality, status, error_text, image_width,
+                        image_height, now, now,
+                    ),
+                )
+                analysis_id = int(cur.lastrowid)
+
+            for obj in objects:
+                bbox_json = obj["bbox_json"] if isinstance(obj["bbox_json"], str) else json.dumps(obj["bbox_json"])
+                poly_json = obj["polygon_json"] if isinstance(obj["polygon_json"], str) else json.dumps(obj["polygon_json"])
+                self.conn.execute(
+                    """INSERT INTO scene_objects (
+                       analysis_id, photo_id, class_id, label, confidence,
+                       bbox_json, polygon_json, area_ratio
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        analysis_id,
+                        photo_id,
+                        int(obj["class_id"]),
+                        str(obj["label"]),
+                        float(obj["confidence"]),
+                        bbox_json,
+                        poly_json,
+                        float(obj["area_ratio"]),
+                    ),
+                )
+            self.conn.commit()
+            return analysis_id
 
