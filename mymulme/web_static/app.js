@@ -1618,6 +1618,10 @@
     elements.sceneSvgOverlay.style.width = `${Math.round(renderedW)}px`;
     elements.sceneSvgOverlay.style.height = `${Math.round(renderedH)}px`;
     elements.sceneSvgOverlay.setAttribute('viewBox', '0 0 1000 1000');
+    // The coordinate system is normalized independently on X and Y. Without
+    // this, SVG's default "meet" behavior letterboxes the square viewBox and
+    // shifts every face horizontally on landscape photographs.
+    elements.sceneSvgOverlay.setAttribute('preserveAspectRatio', 'none');
   }
 
   async function openSceneExplorer(photoId, forceRetry = false) {
@@ -1683,48 +1687,44 @@
 
     try {
       updateHUDStep('detecting');
-      setHUDStatusText('RUNNING MASK R-CNN...');
-      const postUrl = `/api/photos/${photoId}/scene-analysis${forceRetry ? '?force=true' : ''}`;
-      const initRes = await api(postUrl, { method: 'POST' });
-
-      if (initRes.status === 'complete' && initRes.object_overlays) {
-        onAnalysisComplete(initRes);
-      } else if (initRes.status === 'error') {
-        onAnalysisError(initRes.error_text || 'Segmentation process encountered an error.');
-      } else {
-        let attempts = 0;
-        sceneState.pollingTimer = setInterval(async () => {
-          attempts++;
-          try {
-            const pollRes = await api(`/api/photos/${photoId}/scene-analysis`);
-            if (pollRes.status === 'analyzing') {
-              updateHUDStep('detecting');
-              setHUDStatusText('SEGMENTING INSTANCES (CUDA/CPU)...');
-            } else if (pollRes.status === 'mapping') {
-              updateHUDStep('mapping');
-              setHUDStatusText('MAPPING CONTOURS & FACES...');
-            } else if (pollRes.status === 'complete') {
-              clearInterval(sceneState.pollingTimer);
-              sceneState.pollingTimer = null;
-              updateHUDStep('mapping');
-              setHUDStatusText('ASSOCIATING FACES & POLYS...');
-              setTimeout(() => onAnalysisComplete(pollRes), 200);
-            } else if (pollRes.status === 'error') {
-              clearInterval(sceneState.pollingTimer);
-              sceneState.pollingTimer = null;
-              onAnalysisError(pollRes.error_text || 'Segmentation process encountered an error.');
-            }
-          } catch (pollErr) {
-            if (attempts > 60) {
-              clearInterval(sceneState.pollingTimer);
-              sceneState.pollingTimer = null;
-              onAnalysisError('Scene analysis timed out.');
-            }
-          }
-        }, 500);
-      }
+      setHUDStatusText('LOCATING INDEXED FACES...');
+      const detail = await api(`/api/photos/${photoId}`);
+      const imageW = Number(detail.width) || 1;
+      const imageH = Number(detail.height) || 1;
+      const faceOverlays = (detail.faces || []).map(face => {
+        const raw = face.bbox || [0, 0, 0, 0];
+        const boxW = Math.max(0, raw[2] - raw[0]);
+        const boxH = Math.max(0, raw[3] - raw[1]);
+        // InsightFace boxes include a little head/background context. Tighten
+        // them uniformly while keeping the face centre unchanged.
+        const px = boxW * 0.08;
+        const pyTop = boxH * 0.08;
+        const pyBottom = boxH * 0.06;
+        return {
+          face_id: face.face_id,
+          face_no: face.face_no,
+          confidence: face.det_score,
+          linked_person_object_id: face.face_id,
+          bbox: [
+            Math.max(0, (raw[0] + px) / imageW),
+            Math.max(0, (raw[1] + pyTop) / imageH),
+            Math.min(1, (raw[2] - px) / imageW),
+            Math.min(1, (raw[3] - pyBottom) / imageH),
+          ],
+        };
+      });
+      updateHUDStep('mapping');
+      onAnalysisComplete({
+        photo_id: photoId,
+        status: 'complete',
+        source_quality: detail.file_exists ? 'original' : 'thumbnail',
+        image_width: imageW,
+        image_height: imageH,
+        object_overlays: [],
+        face_overlays: faceOverlays,
+      });
     } catch (err) {
-      onAnalysisError(err.message || 'Failed to start scene analysis.');
+      onAnalysisError(err.message || 'Failed to load face positions.');
     }
   }
 
@@ -1739,10 +1739,9 @@
     const w = data.image_width || elements.sceneImg.naturalWidth || 0;
     const h = data.image_height || elements.sceneImg.naturalHeight || 0;
     if (elements.sceneDimsHUD) elements.sceneDimsHUD.textContent = `${w} × ${h}`;
-    const objCount = (data.object_overlays || []).filter(obj => obj.label !== 'person').length;
     const faceCount = getDisplayFaces(data.face_overlays || []).length;
     if (elements.sceneSubjectsCountHUD) {
-      elements.sceneSubjectsCountHUD.textContent = `${objCount} Object${objCount === 1 ? '' : 's'}, ${faceCount} Face${faceCount === 1 ? '' : 's'}`;
+      elements.sceneSubjectsCountHUD.textContent = `${faceCount} Face${faceCount === 1 ? '' : 's'}`;
     }
     if (elements.sceneQualityHUD) {
       const q = data.source_quality === 'original' ? 'Original' : 'Cached Thumbnail';
@@ -1801,7 +1800,7 @@
     // polygons obscure group photos and make it unclear which face is active.
     // Keep segmentation masks only for non-person objects.
     const objects = (data.object_overlays || []).filter(obj => obj.label !== 'person');
-    const faces = getDisplayFaces(data.face_overlays || []);
+    const faces = sceneState.showMasks ? getDisplayFaces(data.face_overlays || []) : [];
 
     const ns = 'http://www.w3.org/2000/svg';
 

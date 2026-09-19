@@ -8,8 +8,8 @@ Tests covering:
 - Card "Analyze Scene" button and normal-photo double-click behavior
 - Inspector "Analyze Scene" button opening
 - SVG overlay alignment during resizing and responsive containment
-- At least 5 clickable faces and objects
-- Person mask and object mask subject search
+- Clickable, aspect-correct face boxes
+- Face identity search without object segmentation overlays
 - Desktop right rail vs mobile bottom sheet
 - Controls (toggles for masks, labels, confidence)
 - Keyboard navigation (Escape closes, Tab/Arrow accessibility)
@@ -236,13 +236,14 @@ def test_scene_explorer_viewports_and_interactions(browser_scene_server, driver)
     wait.until(EC.visibility_of_element_located((By.ID, "sceneSvgOverlay")))
     svg = driver.find_element(By.ID, "sceneSvgOverlay")
 
-    # Verify clickable face boxes and non-person object masks are rendered.
-    wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, "#sceneSvgOverlay .scene-object-group")) >= 5)
-    mask_groups = svg.find_elements(By.CSS_SELECTOR, ".scene-object-group")
+    # The optimized explorer renders only indexed face boxes.
+    wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, "#sceneSvgOverlay .scene-face-group")) >= 4)
     face_groups = svg.find_elements(By.CSS_SELECTOR, ".scene-face-group")
-    assert len(mask_groups) >= 5, f"Expected >= 5 mask groups, found {len(mask_groups)}"
     assert len(face_groups) >= 4, f"Expected >= 4 face groups, found {len(face_groups)}"
-    assert not svg.find_elements(By.CSS_SELECTOR, '.scene-object-group[data-label="person"]')
+    assert not svg.find_elements(By.CSS_SELECTOR, ".scene-object-group")
+    assert driver.execute_script(
+        "return arguments[0].getAttribute('preserveAspectRatio')", svg
+    ) == "none"
 
     # Check SVG bounding box and alignment
     svg_box = svg.rect
@@ -253,14 +254,8 @@ def test_scene_explorer_viewports_and_interactions(browser_scene_server, driver)
     right_rail = driver.find_element(By.ID, "sceneResultsRail")
     assert right_rail.is_displayed()
 
-    # Click an object mask (e.g., dog)
-    dog_mask = None
-    for mg in mask_groups:
-        if mg.get_attribute("data-label") == "dog":
-            dog_mask = mg
-            break
-    assert dog_mask is not None
-    driver.execute_script("arguments[0].dispatchEvent(new MouseEvent('click', {bubbles: true}));", dog_mask)
+    # Activate a face box to run identity search.
+    driver.execute_script("arguments[0].dispatchEvent(new MouseEvent('click', {bubbles: true}));", face_groups[0])
     time.sleep(0.5)
 
     # Verify subject search results appear in desktop right rail
@@ -268,12 +263,7 @@ def test_scene_explorer_viewports_and_interactions(browser_scene_server, driver)
     rail_cards = right_rail.find_elements(By.CSS_SELECTOR, ".scene-result-card, .rail-card")
     assert len(rail_cards) >= 1, "Expected search results in desktop rail"
 
-    # People use face-only boxes; activate one to run identity search.
-    assert face_groups
-    driver.execute_script("arguments[0].dispatchEvent(new MouseEvent('click', {bubbles: true}));", face_groups[0])
-    time.sleep(0.5)
-
-    # Test Toggles: Toggle Masks
+    # Test face-box visibility toggle.
     toggle_masks = driver.find_element(By.ID, "sceneMaskToggle")
     toggle_masks.click()
     assert toggle_masks.get_attribute("aria-pressed") == "false"
@@ -367,10 +357,10 @@ def test_scene_explorer_viewports_and_interactions(browser_scene_server, driver)
     assert bottom_sheet is not None
 
     # Wait for overlays to be populated
-    wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, "#sceneSvgOverlay .scene-object-group")) >= 5)
+    wait.until(lambda d: len(d.find_elements(By.CSS_SELECTOR, "#sceneSvgOverlay .scene-face-group")) >= 4)
     svg = driver.find_element(By.ID, "sceneSvgOverlay")
-    first_mask = svg.find_element(By.CSS_SELECTOR, ".scene-object-group")
-    driver.execute_script("arguments[0].dispatchEvent(new MouseEvent('click', {bubbles: true}));", first_mask)
+    first_face = svg.find_element(By.CSS_SELECTOR, ".scene-face-group")
+    driver.execute_script("arguments[0].dispatchEvent(new MouseEvent('click', {bubbles: true}));", first_face)
     time.sleep(0.5)
 
     # Bottom sheet should be visible and populated
@@ -383,49 +373,7 @@ def test_scene_explorer_viewports_and_interactions(browser_scene_server, driver)
     time.sleep(0.3)
 
     # -------------------------------------------------------------
-    # 6. Retry on Error Flow
-    # -------------------------------------------------------------
-    driver.set_window_size(1440, 900)
-    time.sleep(0.5)
-
-    cards = driver.find_elements(By.CSS_SELECTOR, "#photoGrid .photo-card")
-    card2 = None
-    for c in cards:
-        if c.get_attribute("data-id") == str(pids[1]):
-            card2 = c
-            break
-    assert card2 is not None
-
-    # Trigger simulated analysis failure on card 2
-    sim_state["fail"] = True
-    btn_err = card2.find_element(By.CSS_SELECTOR, ".card-scene-btn")
-    driver.execute_script("arguments[0].click();", btn_err)
-    wait.until(EC.visibility_of_element_located((By.ID, "sceneExplorerModal")))
-
-    # Error banner should be displayed
-    error_banner = wait.until(EC.visibility_of_element_located((By.ID, "sceneStageError")))
-    assert error_banner.is_displayed()
-    assert "Simulated analysis failure" in error_banner.text
-
-    # Clear error flag so retry succeeds
-    sim_state["fail"] = False
-    retry_btn = driver.find_element(By.ID, "sceneRetryBtn")
-    assert retry_btn.is_displayed()
-    retry_btn.click()
-    time.sleep(1.0)
-
-    # After retry, error banner is hidden and modal remains open
-    wait.until(EC.invisibility_of_element_located((By.ID, "sceneStageError")))
-    assert "open" in modal.get_attribute("class")
-
-
-    # Close modal
-    close_btn = driver.find_element(By.ID, "sceneCloseBtn")
-    close_btn.click()
-    time.sleep(0.3)
-
-    # -------------------------------------------------------------
-    # 7. Inspector "Analyze Scene" Button
+    # 6. Inspector "Analyze Scene" Button
     # -------------------------------------------------------------
     cards = driver.find_elements(By.CSS_SELECTOR, "#photoGrid .photo-card")
     # Click card to open inspector
@@ -444,7 +392,7 @@ def test_scene_explorer_viewports_and_interactions(browser_scene_server, driver)
     time.sleep(0.3)
 
     # -------------------------------------------------------------
-    # 8. Reduced Motion CSS Verification
+    # 7. Reduced Motion CSS Verification
     # -------------------------------------------------------------
     # Check that CSS rules contain prefers-reduced-motion
     has_reduced_motion = driver.execute_script("""

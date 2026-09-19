@@ -675,8 +675,8 @@
       <div class="scene-header-left">
         <div class="scene-logo-group">
           <span class="scene-hud-prefix">// SCENE EXPLORER</span>
-          <span class="scene-hud-title" id="sceneTitle">DETECT v2</span>
-          <span class="scene-hud-tag" id="sceneModelBadge">COCO_V1.1</span>
+          <span class="scene-hud-title" id="sceneTitle">FACE MAP</span>
+          <span class="scene-hud-tag" id="sceneModelBadge">INSIGHTFACE</span>
         </div>
         <div class="scene-progress-tracker" id="sceneProgressTracker" role="status">
           <span class="hud-step" data-step="loading">1. LOAD</span>
@@ -697,9 +697,9 @@
       <div class="scene-header-right">
         <!-- Controls: Toggles for Masks, Labels, Confidence, Retry, Close -->
         <div class="hud-controls-group">
-          <button id="sceneMaskToggle" class="hud-control-btn active" type="button" aria-pressed="true" title="Toggle Non-Person Object Masks">
+          <button id="sceneMaskToggle" class="hud-control-btn active" type="button" aria-pressed="true" title="Toggle Face Boxes">
             <span class="hud-btn-icon">❖</span>
-            <span class="hud-btn-label">Objects</span>
+            <span class="hud-btn-label">Faces</span>
           </button>
           <button id="sceneLabelToggle" class="hud-control-btn" type="button" aria-pressed="false" title="Toggle Labels">
             <span class="hud-btn-icon">🔤</span>
@@ -724,7 +724,7 @@
       <section class="scene-viewport-stage" id="sceneViewportStage">
         <div class="scene-canvas-container" id="sceneCanvasContainer">
           <img id="sceneImg" class="scene-main-img" src="" alt="Analyzed scene photo" />
-          <svg id="sceneSvgOverlay" class="scene-svg-overlay" xmlns="http://www.w3.org/2000/svg"></svg>
+          <svg id="sceneSvgOverlay" class="scene-svg-overlay" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="none"></svg>
         </div>
 
         <!-- Floating HUD Info Pill -->
@@ -741,8 +741,8 @@
         <!-- Loading / Progress Overlay within Stage -->
         <div class="scene-stage-loader" id="sceneStageLoader" style="display:none">
           <div class="scene-spinner"></div>
-          <div class="scene-loader-text" id="sceneLoaderText">Analyzing photo subjects...</div>
-          <div class="scene-loader-sub">Neural segmentation active (RTX 4060 Coordinated)</div>
+          <div class="scene-loader-text" id="sceneLoaderText">Loading detected faces...</div>
+          <div class="scene-loader-sub">Using the existing InsightFace index</div>
         </div>
 
         <!-- Safe Error Notification in Stage -->
