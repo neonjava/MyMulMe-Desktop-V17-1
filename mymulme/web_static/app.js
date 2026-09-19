@@ -117,6 +117,45 @@
     saveNotesBtn: document.getElementById('saveNotesBtn'),
     notesSavedIndicator: document.getElementById('notesSavedIndicator'),
     findSimilarSemanticBtn: document.getElementById('findSimilarSemanticBtn'),
+    inspAnalyzeSceneBtn: document.getElementById('inspAnalyzeSceneBtn'),
+    // Scene Explorer Elements
+    sceneExplorerModal: document.getElementById('sceneExplorerModal'),
+    sceneScanLine: document.getElementById('sceneScanLine'),
+    sceneTitle: document.getElementById('sceneTitle'),
+    sceneModelBadge: document.getElementById('sceneModelBadge'),
+    sceneProgressTracker: document.getElementById('sceneProgressTracker'),
+    sceneStatusDot: document.getElementById('sceneStatusDot'),
+    sceneStatusText: document.getElementById('sceneStatusText'),
+    sceneMaskToggle: document.getElementById('sceneMaskToggle'),
+    sceneLabelToggle: document.getElementById('sceneLabelToggle'),
+    sceneConfToggle: document.getElementById('sceneConfToggle'),
+    sceneRetryBtn: document.getElementById('sceneRetryBtn'),
+    sceneCloseBtn: document.getElementById('sceneCloseBtn'),
+    sceneViewportStage: document.getElementById('sceneViewportStage'),
+    sceneCanvasContainer: document.getElementById('sceneCanvasContainer'),
+    sceneImg: document.getElementById('sceneImg'),
+    sceneSvgOverlay: document.getElementById('sceneSvgOverlay'),
+    sceneFilenameHUD: document.getElementById('sceneFilenameHUD'),
+    sceneDimsHUD: document.getElementById('sceneDimsHUD'),
+    sceneSubjectsCountHUD: document.getElementById('sceneSubjectsCountHUD'),
+    sceneQualityHUD: document.getElementById('sceneQualityHUD'),
+    sceneStageLoader: document.getElementById('sceneStageLoader'),
+    sceneLoaderText: document.getElementById('sceneLoaderText'),
+    sceneStageError: document.getElementById('sceneStageError'),
+    sceneErrorDetail: document.getElementById('sceneErrorDetail'),
+    sceneErrorRetryBtn: document.getElementById('sceneErrorRetryBtn'),
+    sceneResultsRail: document.getElementById('sceneResultsRail'),
+    railSubjectTitle: document.getElementById('railSubjectTitle'),
+    railMatchCount: document.getElementById('railMatchCount'),
+    railHint: document.getElementById('railHint'),
+    railLoading: document.getElementById('railLoading'),
+    railResultsList: document.getElementById('railResultsList'),
+    sceneResultsSheet: document.getElementById('sceneResultsSheet'),
+    sheetDragHandle: document.getElementById('sheetDragHandle'),
+    sheetSubjectTitle: document.getElementById('sheetSubjectTitle'),
+    sheetMatchCount: document.getElementById('sheetMatchCount'),
+    sheetToggleBtn: document.getElementById('sheetToggleBtn'),
+    sheetResultsList: document.getElementById('sheetResultsList'),
     selectionActions: document.getElementById('selectionActions'),
     selectedCountLabel: document.getElementById('selectedCountLabel'),
     bulkTagBtn: document.getElementById('bulkTagBtn'),
@@ -779,6 +818,10 @@
         <div class="card-thumb-wrap">
           <img class="card-thumb" src="${photo.thumb_url}" loading="lazy" alt="${escapeHtml(photo.filename)}" onerror="this.src='/static/placeholder.svg'">
           ${scoreBadge}
+          <button class="card-scene-btn" type="button" title="Analyze Scene" aria-label="Analyze Scene">
+            <svg class="icon" viewBox="0 0 24 24" style="width:11px;height:11px;stroke:currentColor;fill:none;stroke-width:2;"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="4"/><line x1="4.93" y1="4.93" x2="9.17" y2="9.17"/><line x1="14.83" y1="14.83" x2="19.07" y2="19.07"/><line x1="14.83" y1="9.17" x2="19.07" y2="4.93"/><line x1="4.93" y1="19.07" x2="9.17" y2="14.83"/></svg>
+            <span>Analyze</span>
+          </button>
         </div>
         <div class="card-info">
           <div class="card-filename" title="${escapeHtml(photo.filename)}">${escapeHtml(photo.filename)}</div>
@@ -786,8 +829,19 @@
         </div>
       `;
 
+      const sceneBtn = card.querySelector('.card-scene-btn');
+      if (sceneBtn) {
+        sceneBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          openSceneExplorer(photo.id);
+        });
+      }
+
       card.addEventListener('click', (e) => onPhotoClick(photo.id, e));
-      card.addEventListener('dblclick', () => openLightbox(photo.id, photo.filename));
+      card.addEventListener('dblclick', (e) => {
+        e.preventDefault();
+        openLightbox(photo.id, photo.filename);
+      });
       fragment.appendChild(card);
     });
 
@@ -1488,8 +1542,637 @@
     }
   }
 
+  // ==============================================================================
+  // INTERACTIVE SCENE EXPLORER CONTROLLER
+  // ==============================================================================
+  const sceneState = {
+    activePhotoId: null,
+    activePhotoFilename: '',
+    analysisData: null,
+    showMasks: true,
+    showLabels: false,
+    showConf: false,
+    selectedSubject: null,
+    pollingTimer: null,
+    resizeObserver: null,
+    relatedResults: [],
+    focusedResultIndex: -1,
+  };
+
+  function updateHUDStep(step) {
+    const steps = ['loading', 'detecting', 'mapping', 'ready'];
+    const targetIdx = steps.indexOf(step);
+    if (!elements.sceneProgressTracker) return;
+    const stepEls = elements.sceneProgressTracker.querySelectorAll('.hud-step');
+    stepEls.forEach((el, idx) => {
+      el.classList.remove('active', 'done');
+      if (idx < targetIdx) {
+        el.classList.add('done');
+      } else if (idx === targetIdx) {
+        el.classList.add('active');
+      }
+    });
+
+    if (elements.sceneStatusDot) {
+      elements.sceneStatusDot.className = 'hud-status-indicator ' + (step === 'ready' ? 'ready' : (step === 'error' ? 'error' : 'analyzing'));
+    }
+  }
+
+  function setHUDStatusText(text) {
+    if (elements.sceneStatusText) {
+      elements.sceneStatusText.textContent = text;
+    }
+  }
+
+  function alignSceneSvgOverlay() {
+    if (!elements.sceneImg || !elements.sceneSvgOverlay || !elements.sceneCanvasContainer) return;
+    const img = elements.sceneImg;
+    const container = elements.sceneCanvasContainer;
+
+    const naturalW = img.naturalWidth || 1;
+    const naturalH = img.naturalHeight || 1;
+    const containerW = container.clientWidth;
+    const containerH = container.clientHeight;
+
+    if (containerW === 0 || containerH === 0) return;
+
+    const imgRatio = naturalW / naturalH;
+    const containerRatio = containerW / containerH;
+
+    let renderedW, renderedH, offsetX, offsetY;
+    if (containerRatio > imgRatio) {
+      renderedH = containerH;
+      renderedW = containerH * imgRatio;
+      offsetX = (containerW - renderedW) / 2;
+      offsetY = 0;
+    } else {
+      renderedW = containerW;
+      renderedH = containerW / imgRatio;
+      offsetX = 0;
+      offsetY = (containerH - renderedH) / 2;
+    }
+
+    elements.sceneSvgOverlay.style.position = 'absolute';
+    elements.sceneSvgOverlay.style.left = `${Math.round(offsetX)}px`;
+    elements.sceneSvgOverlay.style.top = `${Math.round(offsetY)}px`;
+    elements.sceneSvgOverlay.style.width = `${Math.round(renderedW)}px`;
+    elements.sceneSvgOverlay.style.height = `${Math.round(renderedH)}px`;
+    elements.sceneSvgOverlay.setAttribute('viewBox', '0 0 1000 1000');
+  }
+
+  async function openSceneExplorer(photoId, forceRetry = false) {
+    if (!photoId) return;
+    sceneState.activePhotoId = photoId;
+    sceneState.selectedSubject = null;
+    sceneState.focusedResultIndex = -1;
+    if (sceneState.pollingTimer) {
+      clearInterval(sceneState.pollingTimer);
+      sceneState.pollingTimer = null;
+    }
+
+    const item = state.currentItems.find(p => p.id === photoId);
+    sceneState.activePhotoFilename = item ? item.filename : `Photo #${photoId}`;
+
+    if (elements.sceneExplorerModal) {
+      elements.sceneExplorerModal.classList.add('open');
+      elements.sceneExplorerModal.style.display = 'flex';
+      elements.sceneExplorerModal.focus();
+    }
+
+    if (elements.sceneScanLine) {
+      elements.sceneScanLine.classList.remove('animating');
+      void elements.sceneScanLine.offsetWidth;
+      elements.sceneScanLine.classList.add('animating');
+    }
+
+    if (elements.sceneRetryBtn) elements.sceneRetryBtn.style.display = 'none';
+    if (elements.sceneStageError) elements.sceneStageError.style.display = 'none';
+    if (elements.sceneStageLoader) elements.sceneStageLoader.style.display = 'flex';
+    if (elements.sceneSvgOverlay) elements.sceneSvgOverlay.innerHTML = '';
+    if (elements.railResultsList) elements.railResultsList.innerHTML = '';
+    if (elements.sheetResultsList) elements.sheetResultsList.innerHTML = '';
+    if (elements.railMatchCount) elements.railMatchCount.textContent = '0 matches';
+    if (elements.sheetMatchCount) elements.sheetMatchCount.textContent = '0 matches';
+    if (elements.railSubjectTitle) elements.railSubjectTitle.textContent = 'Select Subject';
+    if (elements.sheetSubjectTitle) elements.sheetSubjectTitle.textContent = 'Select Subject';
+
+    if (elements.sceneFilenameHUD) elements.sceneFilenameHUD.textContent = sceneState.activePhotoFilename;
+    if (elements.sceneDimsHUD) elements.sceneDimsHUD.textContent = 'Loading…';
+    if (elements.sceneSubjectsCountHUD) elements.sceneSubjectsCountHUD.textContent = '0 Subjects';
+    if (elements.sceneQualityHUD) elements.sceneQualityHUD.textContent = 'Source: --';
+
+    updateHUDStep('loading');
+    setHUDStatusText('LOADING ASSETS...');
+
+    if (elements.sceneImg) {
+      elements.sceneImg.onload = () => {
+        alignSceneSvgOverlay();
+      };
+      elements.sceneImg.onerror = () => {
+        elements.sceneImg.src = `/api/photos/${photoId}/thumbnail`;
+      };
+      elements.sceneImg.src = `/api/photos/${photoId}/file`;
+    }
+
+    if (!sceneState.resizeObserver && elements.sceneCanvasContainer) {
+      sceneState.resizeObserver = new ResizeObserver(() => {
+        alignSceneSvgOverlay();
+      });
+      sceneState.resizeObserver.observe(elements.sceneCanvasContainer);
+    }
+
+    try {
+      updateHUDStep('detecting');
+      setHUDStatusText('RUNNING MASK R-CNN...');
+      const postUrl = `/api/photos/${photoId}/scene-analysis${forceRetry ? '?force=true' : ''}`;
+      const initRes = await api(postUrl, { method: 'POST' });
+
+      if (initRes.status === 'complete' && initRes.object_overlays) {
+        onAnalysisComplete(initRes);
+      } else if (initRes.status === 'error') {
+        onAnalysisError(initRes.error_text || 'Segmentation process encountered an error.');
+      } else {
+        let attempts = 0;
+        sceneState.pollingTimer = setInterval(async () => {
+          attempts++;
+          try {
+            const pollRes = await api(`/api/photos/${photoId}/scene-analysis`);
+            if (pollRes.status === 'analyzing') {
+              updateHUDStep('detecting');
+              setHUDStatusText('SEGMENTING INSTANCES (CUDA/CPU)...');
+            } else if (pollRes.status === 'mapping') {
+              updateHUDStep('mapping');
+              setHUDStatusText('MAPPING CONTOURS & FACES...');
+            } else if (pollRes.status === 'complete') {
+              clearInterval(sceneState.pollingTimer);
+              sceneState.pollingTimer = null;
+              updateHUDStep('mapping');
+              setHUDStatusText('ASSOCIATING FACES & POLYS...');
+              setTimeout(() => onAnalysisComplete(pollRes), 200);
+            } else if (pollRes.status === 'error') {
+              clearInterval(sceneState.pollingTimer);
+              sceneState.pollingTimer = null;
+              onAnalysisError(pollRes.error_text || 'Segmentation process encountered an error.');
+            }
+          } catch (pollErr) {
+            if (attempts > 60) {
+              clearInterval(sceneState.pollingTimer);
+              sceneState.pollingTimer = null;
+              onAnalysisError('Scene analysis timed out.');
+            }
+          }
+        }, 500);
+      }
+    } catch (err) {
+      onAnalysisError(err.message || 'Failed to start scene analysis.');
+    }
+  }
+
+  function onAnalysisComplete(data) {
+    sceneState.analysisData = data;
+    if (elements.sceneStageLoader) elements.sceneStageLoader.style.display = 'none';
+    if (elements.sceneStageError) elements.sceneStageError.style.display = 'none';
+
+    updateHUDStep('ready');
+    setHUDStatusText('SCENE READY // CLICK SUBJECT');
+
+    const w = data.image_width || elements.sceneImg.naturalWidth || 0;
+    const h = data.image_height || elements.sceneImg.naturalHeight || 0;
+    if (elements.sceneDimsHUD) elements.sceneDimsHUD.textContent = `${w} × ${h}`;
+    const objCount = (data.object_overlays || []).filter(obj => obj.label !== 'person').length;
+    const faceCount = getDisplayFaces(data.face_overlays || []).length;
+    if (elements.sceneSubjectsCountHUD) {
+      elements.sceneSubjectsCountHUD.textContent = `${objCount} Object${objCount === 1 ? '' : 's'}, ${faceCount} Face${faceCount === 1 ? '' : 's'}`;
+    }
+    if (elements.sceneQualityHUD) {
+      const q = data.source_quality === 'original' ? 'Original' : 'Cached Thumbnail';
+      elements.sceneQualityHUD.textContent = `Source: ${q}`;
+    }
+
+    alignSceneSvgOverlay();
+    renderSceneOverlays(data);
+  }
+
+  function getDisplayFaces(faces) {
+    if (!faces.length) return [];
+    const areas = faces
+      .map(face => Math.max(0, face.bbox[2] - face.bbox[0]) * Math.max(0, face.bbox[3] - face.bbox[1]))
+      .filter(area => area > 0)
+      .sort((a, b) => a - b);
+    const medianArea = areas.length ? areas[Math.floor(areas.length / 2)] : 0;
+    const maxTypicalArea = medianArea > 0 ? medianArea * 3.5 : 1;
+    return faces.filter(face => {
+      const area = Math.max(0, face.bbox[2] - face.bbox[0]) * Math.max(0, face.bbox[3] - face.bbox[1]);
+      return face.linked_person_object_id != null && area > 0 && area <= maxTypicalArea;
+    });
+  }
+
+  function onAnalysisError(msg) {
+    if (elements.sceneStageLoader) elements.sceneStageLoader.style.display = 'none';
+    if (elements.sceneStageError) {
+      elements.sceneStageError.style.display = 'block';
+      if (elements.sceneErrorDetail) elements.sceneErrorDetail.textContent = msg;
+    }
+    if (elements.sceneRetryBtn) elements.sceneRetryBtn.style.display = 'inline-flex';
+    updateHUDStep('error');
+    setHUDStatusText('ANALYSIS ERROR');
+  }
+
+  function closeSceneExplorer() {
+    if (elements.sceneExplorerModal) {
+      elements.sceneExplorerModal.classList.remove('open');
+      elements.sceneExplorerModal.style.display = 'none';
+    }
+    if (sceneState.pollingTimer) {
+      clearInterval(sceneState.pollingTimer);
+      sceneState.pollingTimer = null;
+    }
+    sceneState.activePhotoId = null;
+    sceneState.analysisData = null;
+    sceneState.selectedSubject = null;
+  }
+
+  function renderSceneOverlays(data) {
+    const svg = elements.sceneSvgOverlay;
+    if (!svg) return;
+    svg.innerHTML = '';
+
+    // People are selected using their precise face boxes. Full-body person
+    // polygons obscure group photos and make it unclear which face is active.
+    // Keep segmentation masks only for non-person objects.
+    const objects = (data.object_overlays || []).filter(obj => obj.label !== 'person');
+    const faces = getDisplayFaces(data.face_overlays || []);
+
+    const ns = 'http://www.w3.org/2000/svg';
+
+    if (sceneState.showMasks) {
+      objects.forEach((obj, idx) => {
+        const group = document.createElementNS(ns, 'g');
+        group.setAttribute('class', 'scene-subject-group scene-object-group');
+        group.setAttribute('data-type', 'object');
+        group.setAttribute('data-id', String(obj.object_id));
+        group.setAttribute('data-label', String(obj.label));
+        group.setAttribute('tabindex', '0');
+        group.setAttribute('role', 'button');
+        const pct = Math.round((obj.confidence || 0) * 100);
+        group.setAttribute('aria-label', `${obj.label} ${pct}%`);
+
+        const polyPts = (obj.polygon || []).map(pt => `${Math.round(pt[0] * 1000)},${Math.round(pt[1] * 1000)}`).join(' ');
+
+        const glow = document.createElementNS(ns, 'polygon');
+        glow.setAttribute('class', 'scene-polygon-glow');
+        glow.setAttribute('points', polyPts);
+        group.appendChild(glow);
+
+        const poly = document.createElementNS(ns, 'polygon');
+        poly.setAttribute('class', 'scene-polygon');
+        poly.setAttribute('points', polyPts);
+        group.appendChild(poly);
+
+        if (sceneState.showLabels) {
+          const bx1 = Math.round(obj.bbox[0] * 1000);
+          const by1 = Math.round(obj.bbox[1] * 1000);
+
+          const badgeG = document.createElementNS(ns, 'g');
+          badgeG.setAttribute('class', 'scene-label-badge');
+
+          const labelText = `#${idx + 1} ${obj.label.toUpperCase()}${sceneState.showConf ? ` ${pct}%` : ''}`;
+          const badgeText = document.createElementNS(ns, 'text');
+          badgeText.setAttribute('x', String(bx1 + 6));
+          badgeText.setAttribute('y', String(Math.max(16, by1 - 6)));
+          badgeText.textContent = labelText;
+
+          const textW = labelText.length * 7.2 + 10;
+          const badgeRect = document.createElementNS(ns, 'rect');
+          badgeRect.setAttribute('x', String(bx1));
+          badgeRect.setAttribute('y', String(Math.max(2, by1 - 20)));
+          badgeRect.setAttribute('width', String(textW));
+          badgeRect.setAttribute('height', '18');
+          badgeRect.setAttribute('rx', '3');
+
+          badgeG.appendChild(badgeRect);
+          badgeG.appendChild(badgeText);
+          group.appendChild(badgeG);
+        }
+
+        setupSubjectInteractions(group, 'object', obj.object_id, `#${idx + 1} ${obj.label.toUpperCase()}`);
+        svg.appendChild(group);
+      });
+    }
+
+    faces.forEach((face) => {
+      const group = document.createElementNS(ns, 'g');
+      group.setAttribute('class', 'scene-subject-group scene-face-group');
+      group.setAttribute('data-type', 'face');
+      group.setAttribute('data-id', String(face.face_id));
+      group.setAttribute('tabindex', '0');
+      group.setAttribute('role', 'button');
+      const pct = Math.round((face.confidence || 0) * 100);
+      const faceLabel = `Person ${face.face_no + 1}`;
+      group.setAttribute('aria-label', `${faceLabel} ${pct}%`);
+
+      const fx1 = face.bbox[0] * 1000;
+      const fy1 = face.bbox[1] * 1000;
+      const fx2 = face.bbox[2] * 1000;
+      const fy2 = face.bbox[3] * 1000;
+
+      const faceW = Math.max(8, fx2 - fx1);
+      const faceH = Math.max(8, fy2 - fy1);
+      const padX = Math.min(7, faceW * 0.08);
+      const padY = Math.min(7, faceH * 0.06);
+      const rx = Math.min(18, Math.max(5, faceW * 0.22));
+
+      const ringGlow = document.createElementNS(ns, 'rect');
+      ringGlow.setAttribute('class', 'scene-face-ring-glow');
+      ringGlow.setAttribute('x', String(fx1 - padX));
+      ringGlow.setAttribute('y', String(fy1 - padY));
+      ringGlow.setAttribute('width', String(faceW + padX * 2));
+      ringGlow.setAttribute('height', String(faceH + padY * 2));
+      ringGlow.setAttribute('rx', String(rx));
+      group.appendChild(ringGlow);
+
+      const ring = document.createElementNS(ns, 'rect');
+      ring.setAttribute('class', 'scene-face-ring');
+      ring.setAttribute('x', String(fx1 - padX));
+      ring.setAttribute('y', String(fy1 - padY));
+      ring.setAttribute('width', String(faceW + padX * 2));
+      ring.setAttribute('height', String(faceH + padY * 2));
+      ring.setAttribute('rx', String(rx));
+      group.appendChild(ring);
+
+      if (sceneState.showLabels) {
+        const badgeG = document.createElementNS(ns, 'g');
+        badgeG.setAttribute('class', 'scene-face-badge');
+
+        const labelText = `${faceLabel.toUpperCase()}${sceneState.showConf ? ` ${pct}%` : ''}`;
+        const badgeText = document.createElementNS(ns, 'text');
+        badgeText.setAttribute('x', String(Math.round(fx1 + 5)));
+        badgeText.setAttribute('y', String(Math.max(16, Math.round(fy1 - 5))));
+        badgeText.textContent = labelText;
+
+        const textW = labelText.length * 7.2 + 10;
+        const badgeRect = document.createElementNS(ns, 'rect');
+        badgeRect.setAttribute('x', String(Math.round(fx1)));
+        badgeRect.setAttribute('y', String(Math.max(2, Math.round(fy1 - 19))));
+        badgeRect.setAttribute('width', String(textW));
+        badgeRect.setAttribute('height', '18');
+        badgeRect.setAttribute('rx', '3');
+
+        badgeG.appendChild(badgeRect);
+        badgeG.appendChild(badgeText);
+        group.appendChild(badgeG);
+      }
+
+      setupSubjectInteractions(group, 'face', face.face_id, faceLabel);
+      svg.appendChild(group);
+    });
+  }
+
+  function setupSubjectInteractions(group, type, id, title) {
+    const svg = elements.sceneSvgOverlay;
+
+    const onEnter = () => {
+      if (svg) svg.classList.add('dimmed-others');
+      group.classList.add('highlighted');
+    };
+    const onLeave = () => {
+      if (svg) svg.classList.remove('dimmed-others');
+      group.classList.remove('highlighted');
+    };
+
+    group.addEventListener('mouseenter', onEnter);
+    group.addEventListener('mouseleave', onLeave);
+    group.addEventListener('focus', onEnter);
+    group.addEventListener('blur', onLeave);
+
+    const onActivate = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      performSubjectSearch(type, id, title);
+    };
+
+    group.addEventListener('click', onActivate);
+    group.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        onActivate(e);
+      }
+    });
+  }
+
+  async function performSubjectSearch(subjectType, subjectId, title) {
+    sceneState.selectedSubject = { type: subjectType, id: subjectId, title: title };
+
+    if (elements.railSubjectTitle) elements.railSubjectTitle.textContent = title;
+    if (elements.sheetSubjectTitle) elements.sheetSubjectTitle.textContent = title;
+    if (elements.railLoading) elements.railLoading.style.display = 'flex';
+    if (elements.railHint) elements.railHint.style.display = 'none';
+
+    if (elements.sceneResultsSheet) {
+      elements.sceneResultsSheet.classList.remove('collapsed');
+    }
+
+    try {
+      const payload = {
+        photo_id: sceneState.activePhotoId,
+        subject_type: subjectType,
+        subject_id: subjectId,
+        k: 30,
+      };
+
+      const res = await api('/api/search/subject', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      renderSubjectResults(res.results || []);
+    } catch (err) {
+      const msg = `<div class="rail-hint">Search failed: ${escapeHtml(err.message)}</div>`;
+      if (elements.railResultsList) elements.railResultsList.innerHTML = msg;
+      if (elements.sheetResultsList) elements.sheetResultsList.innerHTML = msg;
+    } finally {
+      if (elements.railLoading) elements.railLoading.style.display = 'none';
+    }
+  }
+
+  function renderSubjectResults(results) {
+    sceneState.relatedResults = results || [];
+    sceneState.focusedResultIndex = -1;
+
+    const countText = `${results.length} match${results.length === 1 ? '' : 'es'}`;
+    if (elements.railMatchCount) elements.railMatchCount.textContent = countText;
+    if (elements.sheetMatchCount) elements.sheetMatchCount.textContent = countText;
+
+    const railContainer = elements.railResultsList;
+    const sheetContainer = elements.sheetResultsList;
+
+    if (railContainer) railContainer.innerHTML = '';
+    if (sheetContainer) sheetContainer.innerHTML = '';
+
+    if (!results.length) {
+      const emptyMsg = '<div class="rail-hint" style="grid-column:1/-1;">No matching photos found in library.</div>';
+      if (railContainer) railContainer.innerHTML = emptyMsg;
+      if (sheetContainer) sheetContainer.innerHTML = emptyMsg;
+      return;
+    }
+
+    const createCard = (photo) => {
+      const card = document.createElement('div');
+      card.className = 'rail-card scene-result-card';
+      card.dataset.id = photo.id;
+      card.setAttribute('tabindex', '0');
+      card.setAttribute('role', 'option');
+
+      const pct = photo.score !== undefined ? `${Math.max(0, Math.min(100, Math.round(photo.score * 100)))}%` : '';
+
+      card.innerHTML = `
+        <div class="rail-card-thumb-wrap">
+          <img class="rail-card-thumb" src="${photo.thumb_url}" loading="lazy" alt="${escapeHtml(photo.filename)}" onerror="this.src='/static/placeholder.svg'">
+          ${pct ? `<span class="rail-score-badge">${pct}</span>` : ''}
+        </div>
+        <div class="rail-card-info">
+          <div class="rail-card-filename" title="${escapeHtml(photo.filename)}">${escapeHtml(photo.filename)}</div>
+          <button class="rail-analyze-btn" type="button">Analyze Scene</button>
+        </div>
+      `;
+
+      const onSelect = () => {
+        closeSceneExplorer();
+        openLightbox(photo.id, photo.filename);
+      };
+
+      card.addEventListener('click', onSelect);
+      card.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onSelect();
+        }
+      });
+
+      const analyzeBtn = card.querySelector('.rail-analyze-btn');
+      if (analyzeBtn) {
+        analyzeBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          openSceneExplorer(photo.id);
+        });
+      }
+
+      return card;
+    };
+
+    results.forEach(photo => {
+      if (railContainer) railContainer.appendChild(createCard(photo));
+      if (sheetContainer) sheetContainer.appendChild(createCard(photo));
+    });
+  }
+
+  function setupSceneExplorerEvents() {
+    if (elements.sceneCloseBtn) {
+      elements.sceneCloseBtn.addEventListener('click', closeSceneExplorer);
+    }
+
+    if (elements.sceneRetryBtn) {
+      elements.sceneRetryBtn.addEventListener('click', () => {
+        if (sceneState.activePhotoId) openSceneExplorer(sceneState.activePhotoId, true);
+      });
+    }
+    if (elements.sceneErrorRetryBtn) {
+      elements.sceneErrorRetryBtn.addEventListener('click', () => {
+        if (sceneState.activePhotoId) openSceneExplorer(sceneState.activePhotoId, true);
+      });
+    }
+
+    if (elements.sceneMaskToggle) {
+      elements.sceneMaskToggle.addEventListener('click', () => {
+        sceneState.showMasks = !sceneState.showMasks;
+        elements.sceneMaskToggle.classList.toggle('active', sceneState.showMasks);
+        elements.sceneMaskToggle.setAttribute('aria-pressed', String(sceneState.showMasks));
+        if (sceneState.analysisData) renderSceneOverlays(sceneState.analysisData);
+      });
+    }
+
+    if (elements.sceneLabelToggle) {
+      elements.sceneLabelToggle.addEventListener('click', () => {
+        sceneState.showLabels = !sceneState.showLabels;
+        elements.sceneLabelToggle.classList.toggle('active', sceneState.showLabels);
+        elements.sceneLabelToggle.setAttribute('aria-pressed', String(sceneState.showLabels));
+        if (sceneState.analysisData) renderSceneOverlays(sceneState.analysisData);
+      });
+    }
+
+    if (elements.sceneConfToggle) {
+      elements.sceneConfToggle.addEventListener('click', () => {
+        sceneState.showConf = !sceneState.showConf;
+        elements.sceneConfToggle.classList.toggle('active', sceneState.showConf);
+        elements.sceneConfToggle.setAttribute('aria-pressed', String(sceneState.showConf));
+        if (sceneState.analysisData) renderSceneOverlays(sceneState.analysisData);
+      });
+    }
+
+    if (elements.sheetToggleBtn) {
+      elements.sheetToggleBtn.addEventListener('click', () => {
+        if (elements.sceneResultsSheet) {
+          elements.sceneResultsSheet.classList.toggle('collapsed');
+          elements.sheetToggleBtn.textContent = elements.sceneResultsSheet.classList.contains('collapsed') ? '▲' : '▼';
+        }
+      });
+    }
+    if (elements.sheetDragHandle) {
+      elements.sheetDragHandle.addEventListener('click', () => {
+        if (elements.sceneResultsSheet) {
+          elements.sceneResultsSheet.classList.toggle('collapsed');
+          if (elements.sheetToggleBtn) {
+            elements.sheetToggleBtn.textContent = elements.sceneResultsSheet.classList.contains('collapsed') ? '▲' : '▼';
+          }
+        }
+      });
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (!elements.sceneExplorerModal || elements.sceneExplorerModal.style.display === 'none') {
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeSceneExplorer();
+        return;
+      }
+
+      if (['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+        const cards = elements.railResultsList?.querySelectorAll('.rail-card');
+        if (cards && cards.length) {
+          const activeEl = document.activeElement;
+          const currentIdx = Array.from(cards).indexOf(activeEl);
+          let nextIdx = currentIdx;
+
+          if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+            nextIdx = (currentIdx + 1) % cards.length;
+          } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+            nextIdx = currentIdx <= 0 ? cards.length - 1 : currentIdx - 1;
+          }
+
+          if (nextIdx >= 0 && cards[nextIdx]) {
+            e.preventDefault();
+            cards[nextIdx].focus();
+          }
+        }
+      }
+    });
+
+    window.addEventListener('resize', () => {
+      if (elements.sceneExplorerModal && elements.sceneExplorerModal.style.display !== 'none') {
+        alignSceneSvgOverlay();
+      }
+    });
+  }
+
+  window.openSceneExplorer = openSceneExplorer;
+  window.closeSceneExplorer = closeSceneExplorer;
+
   // --- Event Listeners Setup ---
   function setupEventListeners() {
+    setupSceneExplorerEvents();
     // App Logo click -> Back to All Photos
     if (elements.appTitleGroup) {
       elements.appTitleGroup.style.cursor = 'pointer';
@@ -1676,6 +2359,12 @@
       });
       elements.notesSavedIndicator.classList.add('visible');
       setTimeout(() => elements.notesSavedIndicator.classList.remove('visible'), 2000);
+    });
+
+    // Analyze Scene (Scene Explorer)
+    if (elements.inspAnalyzeSceneBtn) elements.inspAnalyzeSceneBtn.addEventListener('click', () => {
+      if (!state.selectedId) return;
+      openSceneExplorer(state.selectedId);
     });
 
     // Find Visually Similar (Semantic image-based query)

@@ -89,10 +89,24 @@ The FastAPI backend exposes clean, strictly validated endpoints:
 - `POST /api/search/hybrid`: Fused multi-modal search ($S_{final} = S_{semantic} + \beta \times S_{face}$).
 - `POST /api/photos/{id}/tags`: Add or replace tags with automated cache version invalidation.
 - `POST /api/photos/{id}/notes`: Update photo notes.
+- `POST /api/photos/{id}/scene-analysis`: Trigger on-demand Mask R-CNN segmentation or return valid cache (supports `?wait=true` and `?force=true`).
+- `GET /api/photos/{id}/scene-analysis`: Retrieve analysis status and full overlay payload (simplified polygons, bboxes, linked faces).
+- `POST /api/search/subject`: Unified subject similarity search for detected faces or cropped objects fused with Jina CLIP label embeddings.
 - `POST /api/indexing/start`: Initiate background folder scan and feature extraction.
 - `GET /api/indexing/status`: Polling endpoint returning 48-chunk node map and stage progress.
 - `POST /api/indexing/cancel`: Graceful cancellation of active indexing tasks.
-- `GET /api/diagnostics`: System hardware and runtime telemetry.
+- `GET /api/diagnostics`: System hardware, runtime telemetry, and segmentation model state.
+
+---
+
+## Interactive Scene Explorer
+
+The **Interactive Scene Explorer** provides on-demand instance segmentation and subject search:
+- **Pinned Model**: TorchVision Mask R-CNN ResNet-50 FPN v2 (`torchvision.models.detection.maskrcnn_resnet50_fpn_v2`, default weights `MaskRCNN_ResNet50_FPN_V2_Weights.DEFAULT` / `COCO_V1`).
+- **GPU Mutual Exclusion**: Strict 4-way GPU mutual exclusion across Jina CLIP, InsightFace, Expression, and Mask R-CNN via `ModelCoordinator`. Safe automatic fallback to CPU on CUDA OOM.
+- **Contour Mapping & Face Association**: Input images resized to max 1280px maintaining aspect ratio; confidence threshold $\ge 0.55$, max 30 objects; normalized `0..1` coordinates with Douglas-Peucker polygon simplification (`cv2.approxPolyDP`). InsightFace face embeddings linked to person masks via polygon point test containment and overlap.
+- **Cinematic Futuristic HUD**: Scoped futuristic UI overlay with scanning line, step progress indicators, SVG overlay synchronized with image `object-fit: contain`, desktop right rail, mobile bottom sheet, keyboard accessibility (Escape, Tab, Arrows), and reduced motion compliance.
+- **Database & Cache**: Additive, idempotent tables `scene_analyses` and `scene_objects`. Automatic cache invalidation when photo `mtime_ns` or `file_size` change.
 
 ---
 
@@ -100,4 +114,4 @@ The FastAPI backend exposes clean, strictly validated endpoints:
 
 - **Database**: `data/mymulme.db` (verified 24,027 photos and 209,159 face embeddings).
 - **Process PID Management**: `data/run/mymulme-web.pid` and `data/run/mymulme-desktop.pid` ensure reliable process isolation and graceful shutdown.
-- **Model Storage**: Pre-cached Jina weights under `~/.cache/huggingface` and InsightFace under `~/.insightface`.
+- **Model Storage**: Pre-cached Jina weights under `~/.cache/huggingface`, InsightFace under `~/.insightface`, and TorchVision Mask R-CNN weights under `~/.cache/torch/hub/checkpoints/`.

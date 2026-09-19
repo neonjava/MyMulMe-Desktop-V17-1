@@ -38,7 +38,7 @@ All photos, metadata, semantic vectors, and face embeddings remain on the local 
 | Photos with notes | 1 |
 | Indexed folder records | 3 |
 | Database integrity | `ok` |
-| Automated tests | 26 passed, 0 failed |
+| Automated tests | 46 passed, 0 failed |
 
 The external photo disk is mounted at:
 
@@ -167,6 +167,24 @@ Semantic scores are ranking similarities, not probabilities or confidence percen
 
 The cached model pack contains detection, recognition, landmark, and attribute ONNX files. MyMulMe stores face boxes and recognition embeddings. Face similarity is not proof of identity and should be reviewed by a person.
 
+### Mask R-CNN ResNet-50 FPN v2 (Interactive Scene Explorer)
+
+| Property | Value |
+|---|---|
+| Model | `torchvision.models.detection.maskrcnn_resnet50_fpn_v2` |
+| Weights | `MaskRCNN_ResNet50_FPN_V2_Weights.DEFAULT` (`COCO_V1`) |
+| Weights URL | `https://download.pytorch.org/models/maskrcnn_resnet50_fpn_v2_coco-73cbd019.pth` |
+| Use | Instance segmentation, polygon contour extraction, and subject bounding boxes |
+| Categories | 91 COCO categories |
+| Confidence threshold | 0.55 |
+| Max detections | 30 objects per image |
+| Image preprocessing | Max 1280px maintaining aspect ratio |
+| Contour approximation | Douglas-Peucker `cv2.approxPolyDP` (epsilon = 0.005 * perimeter) |
+| Framework | PyTorch and TorchVision |
+| GPU Safety | Strict mutual exclusion via `ModelCoordinator` with automatic fallback to CPU on CUDA OOM |
+
+During on-demand scene exploration, Mask R-CNN detects instances, generates normalized [0..1] bounding boxes and simplified polygon contours, and associates InsightFace face embeddings with detected person masks using polygon containment and intersection scoring.
+
 ### FAISS and NumPy
 
 FAISS is a vector-search library, not a neural model. Semantic search uses exact FAISS inner-product retrieval when available, with NumPy as a fallback. Face retrieval uses exact matrix multiplication and keeps the strongest face match for each photo.
@@ -247,7 +265,9 @@ The database stores:
 - semantic/face completion flags;
 - face boxes, detection scores, and embeddings;
 - tags and photo-tag relationships;
-- personal notes.
+- personal notes;
+- scene analyses (`scene_analyses`: model metadata, source quality, cache signatures, dimensions, status);
+- scene objects (`scene_objects`: class ID, label, confidence, normalized bbox, simplified polygon JSON, area ratio).
 
 Storage summary:
 
@@ -289,6 +309,9 @@ Every registered photo has both semantic and face indexing completed.
 | `GET /api/folders` | Indexed folders. |
 | `POST /api/photos/{id}/tags` | Replace tags. |
 | `POST /api/photos/{id}/notes` | Save notes. |
+| `POST /api/photos/{id}/scene-analysis` | Start on-demand Mask R-CNN segmentation or return cached analysis. Supports `?wait=true` and `?force=true`. |
+| `GET /api/photos/{id}/scene-analysis` | Return scene analysis status, model metadata, and complete overlay payload. |
+| `POST /api/search/subject` | Subject similarity search for detected faces or cropped objects fused with Jina CLIP text embeddings. |
 | `POST /api/photos/bulk-tags` | Add tags to multiple photos. |
 | `POST /api/photos/bulk-remove-tag` | Remove a tag from multiple photos. |
 | `POST /api/indexing/start` | Start a folder indexing job. |
@@ -360,7 +383,7 @@ QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q tests
 Latest result:
 
 ```text
-26 passed, 0 failed, 1 warning
+46 passed, 0 failed, 1 warning in 47.74s
 ```
 
 Covered areas include:
@@ -369,10 +392,12 @@ Covered areas include:
 - semantic, face, and hybrid ranking;
 - changed-file invalidation;
 - same-connection and cross-connection search-cache freshness;
-- model coordinator concurrency and recovery;
+- model coordinator concurrency and 4-way GPU mutual exclusion (Jina, InsightFace, Expression, Mask R-CNN);
+- automatic CUDA OOM fallback to CPU;
+- on-demand instance segmentation, polygon contour mapping, and face-to-mask association;
 - indexing completion, failure, skipping, and cancellation;
 - API browsing, filters, uploads, mutations, validation, and error responses;
-- browser-driven interactions with Selenium;
+- browser-driven interactions with Selenium across 1440x900, 1024x768, 768x1024, and 390x844 viewports;
 - safe PID/process management;
 - production database read-only verification.
 
@@ -452,4 +477,3 @@ The SQLite database and its backups contain biometric-derived face embeddings. T
 MyMulMe is an offline-capable AI photo search system. It has already processed the complete 24,027-photo collection into semantic and face indexes. Jina CLIP understands text descriptions and compares them with image meaning. InsightFace finds faces and creates vectors that can retrieve visually similar faces. FAISS and NumPy perform the actual vector comparisons. SQLite stores indexes, paths, tags, and notes. The same data is available through a desktop program and a local browser interface.
 
 The current system is functional: the database is healthy, all photos are indexed, real semantic/face/hybrid queries work, the drive is mounted, and 26 automated tests pass. The largest remaining technical concerns are reproducible dependency management, CPU-only InsightFace inference, more accurate runtime status reporting, formal search-quality evaluation, and robust backup operations.
-

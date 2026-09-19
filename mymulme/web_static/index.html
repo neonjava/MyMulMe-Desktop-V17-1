@@ -551,6 +551,10 @@
 
           <!-- Actions -->
           <div class="inspector-section inspector-actions">
+            <button id="inspAnalyzeSceneBtn" class="mac-btn primary full-width" style="margin-bottom:8px;">
+              <svg class="icon" viewBox="0 0 24 24" style="margin-right:6px;width:15px;height:15px;vertical-align:-2px;"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
+              Analyze Scene
+            </button>
             <button id="findSimilarSemanticBtn" class="mac-btn secondary full-width">Find Visually Similar</button>
           </div>
         </div>
@@ -656,6 +660,131 @@
     <div class="slideshow-filmstrip-bar">
       <div class="slideshow-filmstrip" id="slideshowFilmstrip">
         <!-- Dynamic mini-thumbnails for fast scrubbing -->
+      </div>
+    </div>
+  </div>
+
+  <!-- Interactive Scene Explorer Modal / Cinematic Overlay -->
+  <div id="sceneExplorerModal" class="scene-explorer-overlay" role="dialog" aria-modal="true" aria-label="Scene Explorer" style="display:none">
+    <!-- Subtle Grid & Scanline Entrance -->
+    <div class="hud-grid-background"></div>
+    <div class="hud-scan-line" id="sceneScanLine"></div>
+
+    <!-- Top Futuristic HUD Header Toolbar -->
+    <header class="scene-hud-header">
+      <div class="scene-header-left">
+        <div class="scene-logo-group">
+          <span class="scene-hud-prefix">// SCENE EXPLORER</span>
+          <span class="scene-hud-title" id="sceneTitle">DETECT v2</span>
+          <span class="scene-hud-tag" id="sceneModelBadge">COCO_V1.1</span>
+        </div>
+        <div class="scene-progress-tracker" id="sceneProgressTracker" role="status">
+          <span class="hud-step" data-step="loading">1. LOAD</span>
+          <span class="hud-arrow">»</span>
+          <span class="hud-step" data-step="detecting">2. DETECT</span>
+          <span class="hud-arrow">»</span>
+          <span class="hud-step" data-step="mapping">3. MAP</span>
+          <span class="hud-arrow">»</span>
+          <span class="hud-step" data-step="ready">4. READY</span>
+        </div>
+      </div>
+
+      <div class="scene-header-center" id="sceneStatusMsgBox">
+        <span class="hud-status-indicator" id="sceneStatusDot"></span>
+        <span class="hud-status-text" id="sceneStatusText">INITIALIZING HUD...</span>
+      </div>
+
+      <div class="scene-header-right">
+        <!-- Controls: Toggles for Masks, Labels, Confidence, Retry, Close -->
+        <div class="hud-controls-group">
+          <button id="sceneMaskToggle" class="hud-control-btn active" type="button" aria-pressed="true" title="Toggle Non-Person Object Masks">
+            <span class="hud-btn-icon">❖</span>
+            <span class="hud-btn-label">Objects</span>
+          </button>
+          <button id="sceneLabelToggle" class="hud-control-btn" type="button" aria-pressed="false" title="Toggle Labels">
+            <span class="hud-btn-icon">🔤</span>
+            <span class="hud-btn-label">Labels</span>
+          </button>
+          <button id="sceneConfToggle" class="hud-control-btn" type="button" aria-pressed="false" title="Toggle Confidence Scores">
+            <span class="hud-btn-icon">%</span>
+            <span class="hud-btn-label">Scores</span>
+          </button>
+          <button id="sceneRetryBtn" class="hud-control-btn" type="button" title="Retry Analysis" style="display:none">
+            <span class="hud-btn-icon">↻</span>
+            <span class="hud-btn-label">Retry</span>
+          </button>
+        </div>
+        <button id="sceneCloseBtn" class="hud-close-btn" type="button" aria-label="Close Scene Explorer" title="Close (Esc)">✕</button>
+      </div>
+    </header>
+
+    <!-- Main Explorer Body: Center Stage + Right Rail (Desktop) / Bottom Sheet (Mobile) -->
+    <div class="scene-explorer-body">
+      <!-- Central Image Stage -->
+      <section class="scene-viewport-stage" id="sceneViewportStage">
+        <div class="scene-canvas-container" id="sceneCanvasContainer">
+          <img id="sceneImg" class="scene-main-img" src="" alt="Analyzed scene photo" />
+          <svg id="sceneSvgOverlay" class="scene-svg-overlay" xmlns="http://www.w3.org/2000/svg"></svg>
+        </div>
+
+        <!-- Floating HUD Info Pill -->
+        <div class="scene-info-pill" id="sceneInfoPill">
+          <span id="sceneFilenameHUD">photo.jpg</span>
+          <span class="pill-divider">|</span>
+          <span id="sceneDimsHUD">0 × 0</span>
+          <span class="pill-divider">|</span>
+          <span id="sceneSubjectsCountHUD">0 Subjects</span>
+          <span class="pill-divider">|</span>
+          <span id="sceneQualityHUD">Source: Original</span>
+        </div>
+
+        <!-- Loading / Progress Overlay within Stage -->
+        <div class="scene-stage-loader" id="sceneStageLoader" style="display:none">
+          <div class="scene-spinner"></div>
+          <div class="scene-loader-text" id="sceneLoaderText">Analyzing photo subjects...</div>
+          <div class="scene-loader-sub">Neural segmentation active (RTX 4060 Coordinated)</div>
+        </div>
+
+        <!-- Safe Error Notification in Stage -->
+        <div class="scene-stage-error" id="sceneStageError" style="display:none">
+          <div class="error-badge">ANALYSIS ERROR</div>
+          <p id="sceneErrorDetail">Error details...</p>
+          <button id="sceneErrorRetryBtn" class="mac-btn primary sm">Retry Analysis</button>
+        </div>
+      </section>
+
+      <!-- Desktop Related Results Right Rail -->
+      <aside class="scene-results-rail" id="sceneResultsRail" aria-label="Related Photos Rail">
+        <div class="rail-header">
+          <div class="rail-title-group">
+            <span class="rail-hud-prefix">// RELATED SEARCH</span>
+            <h3 class="rail-title" id="railSubjectTitle">Select Subject</h3>
+          </div>
+          <span class="rail-match-count" id="railMatchCount">0 matches</span>
+        </div>
+        <div class="rail-hint" id="railHint">Click any face ring or object mask in the scene to search matching photos.</div>
+        <div class="rail-loading" id="railLoading" style="display:none">
+          <div class="rail-spinner"></div>
+          <span>Retrieving visually similar photos...</span>
+        </div>
+        <div class="rail-results-scroll" id="railResultsList" role="listbox" tabindex="0" aria-label="Related Search Results">
+          <!-- Dynamic Related Photo Cards -->
+        </div>
+      </aside>
+
+      <!-- Mobile Related Results Bottom Sheet -->
+      <div class="scene-results-sheet" id="sceneResultsSheet" aria-label="Related Photos Sheet">
+        <div class="sheet-drag-handle-bar" id="sheetDragHandle">
+          <div class="sheet-drag-pill"></div>
+        </div>
+        <div class="sheet-header">
+          <span class="sheet-title" id="sheetSubjectTitle">Select Subject</span>
+          <span class="sheet-match-count" id="sheetMatchCount">0 matches</span>
+          <button class="sheet-toggle-btn" id="sheetToggleBtn" aria-label="Toggle Sheet">▲</button>
+        </div>
+        <div class="sheet-results-scroll" id="sheetResultsList" role="listbox" tabindex="0" aria-label="Mobile Related Search Results">
+          <!-- Dynamic Cards on Mobile -->
+        </div>
       </div>
     </div>
   </div>
