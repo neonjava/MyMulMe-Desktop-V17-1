@@ -199,7 +199,7 @@ def driver():
 def test_scene_explorer_viewports_and_interactions(browser_scene_server, driver):
     """Verify Scene Explorer across desktop, tablet, and mobile viewports with all interactions."""
     port, test_db, pids, base, sim_state = browser_scene_server
-    url = f"http://127.0.0.1:{port}"
+    url = f"http://127.0.0.1:{port}/admin"
     wait = WebDriverWait(driver, 10)
 
     # -------------------------------------------------------------

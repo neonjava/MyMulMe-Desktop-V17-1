@@ -232,13 +232,14 @@ def test_missing_model_dependency_returns_json(isolated_app, monkeypatch):
 def test_user_auth_lifecycle_and_role_protection(isolated_app):
     client, db, ids, _ = isolated_app
 
-    # 1. Check initial /api/auth/me (unauthenticated, ensures admin exists)
+    # 1. Check initial /api/auth/me; production no longer creates a default admin.
     res_me = client.get("/api/auth/me")
     assert res_me.status_code == 200
     assert res_me.json()["authenticated"] is False
 
-    # 2. Login as default admin
-    res_admin_login = client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
+    # 2. Provision and login as an explicit administrator.
+    assert db.create_user("admin_test", "secure-admin-password", role="admin", full_name="Administrator")
+    res_admin_login = client.post("/api/auth/login", json={"username": "admin_test", "password": "secure-admin-password"})
     assert res_admin_login.status_code == 200
     admin_token = res_admin_login.json()["token"]
     assert res_admin_login.json()["user"]["role"] == "admin"
@@ -350,4 +351,3 @@ def test_user_photo_upload_and_face_matching(isolated_app, monkeypatch):
     assert "matched_count" in match_data
     assert "results" in match_data
     assert match_data["matched_count"] >= 1
-

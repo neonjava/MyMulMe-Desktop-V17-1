@@ -35,6 +35,7 @@
     </div>
 
     <div class="header-right">
+      <a href="/admin/identities" class="mac-btn sm secondary" style="text-decoration:none">User approvals</a>
       <div id="driveStatusPill" class="status-pill drive-pill" title="Checking drive mount status...">
         <span class="status-dot"></span>
         <span class="status-text">Drive</span>
@@ -605,6 +606,10 @@
           <div class="form-group">
             <label for="authPassword">Password</label>
             <input type="password" id="authPassword" class="mac-input" placeholder="Enter password..." autocomplete="current-password">
+          </div>
+          <div class="form-group" id="authOtpGroup">
+            <label for="authOtp">Authenticator code</label>
+            <input type="text" id="authOtp" class="mac-input" inputmode="numeric" maxlength="6" placeholder="6-digit code" autocomplete="one-time-code">
           </div>
           <div id="authErrorMsg" class="auth-error-msg" style="display:none"></div>
         </form>

@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>MyMulMe — Your event photos, found privately</title>
+  <link rel="stylesheet" href="/static/portal.css">
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="/portal"><span class="mark">M</span><span>MyMulMe</span></a>
+    <nav><button class="text-button" data-open="privacy">Privacy</button><a class="admin-link" href="/admin">Administrator</a></nav>
+  </header>
+
+  <main>
+    <section id="landing" class="hero view active">
+      <div class="hero-copy">
+        <span class="eyebrow">Private event photography</span>
+        <h1>Find every photo<br>you appear in.</h1>
+        <p>Verify your live face once. MyMulMe privately finds your photos without exposing names, folders, scores, or anyone else’s information.</p>
+        <div class="hero-actions">
+          <button id="registerBtn" class="primary">Register your face</button>
+          <button id="loginBtn" class="secondary">Sign in with face</button>
+        </div>
+        <button id="recoveryBtn" class="text-button" style="margin-top:18px">Face login not working? Recover access</button>
+        <div class="trust-row"><span>Encrypted face template</span><span>Administrator approved</span><span>Photo-only gallery</span></div>
+      </div>
+      <div class="hero-visual" aria-hidden="true">
+        <div class="portrait-card card-a"></div><div class="portrait-card card-b"></div><div class="portrait-card card-c"></div>
+        <div class="scan-orbit"><span></span></div>
+      </div>
+    </section>
+
+    <section id="register" class="flow view">
+      <button class="back" data-back>← Back</button>
+      <div class="flow-card">
+        <span class="step">Step 1 of 2</span><h2>Create your private gallery</h2>
+        <p>We use your name and email for approval and account recovery. Other users never see them.</p>
+        <form id="registerForm">
+          <label>Full name<input id="fullName" required minlength="2" autocomplete="name"></label>
+          <label>Email address<input id="email" required type="email" autocomplete="email"></label>
+          <label class="consent"><input id="consent" type="checkbox" required><span>I consent to an encrypted facial template being created to find my photos. Camera frames and audio are deleted immediately after processing.</span></label>
+          <button class="primary wide" type="submit">Verify email and continue</button>
+        </form>
+        <div id="registerStatus" class="notice" hidden></div>
+      </div>
+    </section>
+
+    <section id="camera" class="flow view">
+      <button class="back" data-back>← Cancel</button>
+      <div class="camera-layout">
+        <div class="camera-stage">
+          <video id="cameraVideo" autoplay playsinline muted></video><canvas id="captureCanvas" hidden></canvas>
+          <div class="face-guide"><i></i></div><div class="camera-state"><span></span> Camera live</div>
+        </div>
+        <aside class="challenge-panel">
+          <span class="step">Live verification</span><h2 id="challengeTitle">Get ready</h2>
+          <p id="challengeHelp">Keep one face inside the guide in even lighting.</p>
+          <div id="challengeSteps" class="challenge-steps"></div>
+          <button id="captureStepBtn" class="primary wide">Start verification</button>
+          <div id="cameraError" class="notice error" hidden></div>
+          <small>Four temporary frames are processed in memory and are never saved to your gallery.</small>
+        </aside>
+      </div>
+    </section>
+
+    <section id="pending" class="flow view"><div class="flow-card centered"><div class="success-icon">✓</div><h2>Registration sent for approval</h2><p>Your encrypted face template is ready. An administrator must approve it before face login becomes available.</p><button class="secondary" data-home>Return home</button></div></section>
+
+    <section id="gallery" class="gallery view">
+      <div class="gallery-head"><div><span class="eyebrow">Private gallery</span><h2>Your photos</h2></div><button id="logoutBtn" class="secondary small">Sign out</button></div>
+      <div id="photoGrid" class="photo-grid" aria-live="polite"></div>
+      <div id="galleryEmpty" class="empty" hidden><h3>No approved matches yet</h3><p>An administrator may still be reviewing your gallery.</p></div>
+    </section>
+  </main>
+
+  <dialog id="privacyDialog"><button class="dialog-close" onclick="this.closest('dialog').close()">×</button><h2>Privacy by design</h2><p>MyMulMe stores an encrypted numerical face template. Registration and login captures are processed temporarily and discarded. Your private gallery contains images only; it does not expose filenames, paths, tags, scores, or identities.</p><p>Face matching can make mistakes. Uncertain logins are denied and recovered through verified email with administrator review.</p></dialog>
+  <dialog id="recoveryDialog"><button class="dialog-close" onclick="this.closest('dialog').close()">×</button><h2>Recover face access</h2><p>Enter your verified email. After a new live scan, an administrator must approve your replacement face template.</p><form id="recoveryForm"><input id="recoveryEmail" type="email" required placeholder="you@example.com" style="width:100%;padding:13px;border:1px solid #ddd;border-radius:10px;margin:8px 0 14px"><button class="primary wide">Send recovery link</button><div id="recoveryStatus" class="notice" hidden></div></form></dialog>
+  <div id="lightbox" class="lightbox" hidden><button id="closeLightbox">×</button><img alt="Your event photo"></div>
+  <script src="/static/portal.js" defer></script>
+</body></html>

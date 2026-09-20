@@ -205,6 +205,7 @@
     authFullName: document.getElementById('authFullName'),
     authUsername: document.getElementById('authUsername'),
     authPassword: document.getElementById('authPassword'),
+    authOtp: document.getElementById('authOtp'),
     authErrorMsg: document.getElementById('authErrorMsg'),
     authSubmitBtn: document.getElementById('authSubmitBtn'),
     userPortalSidebarSection: document.getElementById('userPortalSidebarSection'),
@@ -416,6 +417,7 @@
   async function submitAuthForm() {
     const username = elements.authUsername ? elements.authUsername.value.trim() : '';
     const password = elements.authPassword ? elements.authPassword.value : '';
+    const otp = elements.authOtp ? elements.authOtp.value.trim() : '';
     const fullName = elements.authFullName ? elements.authFullName.value.trim() : '';
 
     if (!username || !password) {
@@ -439,10 +441,10 @@
         const res = await api('/api/auth/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username, password }),
+          body: JSON.stringify({ username, password, otp: otp || undefined }),
         });
-        state.authToken = res.token;
-        localStorage.setItem('mymulme_token', res.token);
+        state.authToken = res.token || '';
+        localStorage.removeItem('mymulme_token');
         state.currentUser = res.user;
         updateAuthUI();
         if (elements.authModal && typeof elements.authModal.close === 'function') {

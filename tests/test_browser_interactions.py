@@ -103,7 +103,7 @@ def test_browser_metadata_saving_and_multi_selection(isolated_web_server):
     wait = WebDriverWait(driver, 10)
 
     try:
-        url = f"http://127.0.0.1:{port}"
+        url = f"http://127.0.0.1:{port}/admin"
         driver.set_window_size(1920, 1080)
         driver.get(url)
 
@@ -183,7 +183,7 @@ def test_indexing_to_photos_navigation_and_search_slideshow(isolated_web_server)
     wait = WebDriverWait(driver, 10)
 
     try:
-        url = f"http://127.0.0.1:{port}"
+        url = f"http://127.0.0.1:{port}/admin"
         driver.set_window_size(1920, 1080)
         driver.get(url)
 
@@ -269,7 +269,7 @@ def test_multi_search_upload_targeted_photo(isolated_web_server):
     wait = WebDriverWait(driver, 10)
 
     try:
-        url = f"http://127.0.0.1:{port}"
+        url = f"http://127.0.0.1:{port}/admin"
         driver.set_window_size(1920, 1080)
         driver.get(url)
 
@@ -353,7 +353,7 @@ def test_multi_search_and_responsive_widths(isolated_web_server):
     wait = WebDriverWait(driver, 10)
 
     try:
-        url = f"http://127.0.0.1:{port}"
+        url = f"http://127.0.0.1:{port}/admin"
         
         # Test widths
         widths = [

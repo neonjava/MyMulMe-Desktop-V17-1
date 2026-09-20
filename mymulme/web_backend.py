@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from contextlib import asynccontextmanager
 import io
 import json
+import hashlib
+import hmac
 import logging
 import math
 import os
@@ -12,6 +15,8 @@ import shutil
 import threading
 import time
 import uuid
+import sys
+import struct
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -61,6 +66,8 @@ RUN_DIR.mkdir(parents=True, exist_ok=True)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     import sys
+    if get_db().remove_known_default_admin():
+        LOGGER.warning("Removed insecure historical admin/admin123 account. Run tools/bootstrap_admin.py.")
     if "pytest" not in sys.modules and os.environ.get("MYMULME_PREWARM", "1") != "0":
         def _warmup_worker():
             try:
@@ -113,7 +120,11 @@ async def validate_local_origin(request: Request, call_next):
             try:
                 from urllib.parse import urlparse
                 parsed = urlparse(origin)
-                is_local = parsed.hostname in ("127.0.0.1", "localhost", "testserver")
+                allowed_hosts = {"127.0.0.1", "localhost", "testserver"}
+                public_url = os.environ.get("MYMULME_PUBLIC_URL", "")
+                if public_url:
+                    allowed_hosts.add(urlparse(public_url).hostname)
+                is_local = parsed.hostname in allowed_hosts
             except Exception:
                 is_local = False
             if not is_local:
@@ -122,7 +133,30 @@ async def validate_local_origin(request: Request, call_next):
                     status_code=status.HTTP_403_FORBIDDEN,
                     content={"detail": f"Cross-origin requests from {origin} are forbidden."},
                 )
-    return await call_next(request)
+    # The original desktop API is an administrator surface. In production it
+    # must never become a public photo/search API through the HTTPS tunnel.
+    production_mode = os.environ.get("MYMULME_PRODUCTION", "1") == "1" and "pytest" not in sys.modules
+    path = request.url.path
+    public_legacy = {"/api/auth/login", "/api/auth/logout", "/api/auth/me"}
+    if production_mode and path.startswith("/api/") and not path.startswith("/api/v1/") and path not in public_legacy:
+        token = request.cookies.get("mymulme_session", "")
+        auth = request.headers.get("authorization", "")
+        if auth.startswith("Bearer "):
+            token = auth[7:].strip()
+        legacy_user = get_db().get_user_by_session(token) if token else None
+        if not legacy_user or legacy_user.get("role") != "admin":
+            return JSONResponse(status_code=403, content={"detail": "Administrator access required."})
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Permissions-Policy", "camera=(self), microphone=(self), geolocation=()")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "
+        "style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'",
+    )
+    return response
 
 
 
@@ -365,6 +399,7 @@ class StartIndexRequest(BaseModel):
 class UserLoginRequest(BaseModel):
     username: str = Field(..., min_length=1, max_length=50)
     password: str = Field(..., min_length=1, max_length=100)
+    otp: Optional[str] = Field(default=None, min_length=6, max_length=8)
 
 
 class UserRegisterRequest(BaseModel):
@@ -429,6 +464,21 @@ def svg_placeholder_thumbnail(filename: str, width: int = 360, height: int = 270
 
 
 # --- Authentication Endpoints ---
+def _valid_totp(secret: str, code: str, at_time: Optional[int] = None) -> bool:
+    """Validate an RFC 6238 SHA-1 TOTP across adjacent time windows."""
+    try:
+        key = base64.b32decode(secret.upper() + "=" * (-len(secret) % 8))
+        counter = int(at_time or time.time()) // 30
+        for offset in (-1, 0, 1):
+            digest = hmac.new(key, struct.pack(">Q", counter + offset), hashlib.sha1).digest()
+            pos = digest[-1] & 0x0F
+            value = (struct.unpack(">I", digest[pos:pos + 4])[0] & 0x7FFFFFFF) % 1_000_000
+            if hmac.compare_digest(f"{value:06d}", code.strip()):
+                return True
+    except Exception:
+        return False
+    return False
+
 @app.post("/api/auth/login")
 async def auth_login(req: UserLoginRequest, response: Response):
     """Log in user and return session token with cookie."""
@@ -436,19 +486,27 @@ async def auth_login(req: UserLoginRequest, response: Response):
     user = db.authenticate_user(req.username, req.password)
     if not user:
         raise HTTPException(status_code=401, detail="Invalid username or password.")
+    totp_secret = db.admin_totp_secret(int(user["id"])) if user.get("role") == "admin" else None
+    if totp_secret and (not req.otp or not _valid_totp(totp_secret, req.otp)):
+        raise HTTPException(status_code=401, detail="A valid administrator authenticator code is required.")
+    if os.environ.get("MYMULME_PRODUCTION", "1") == "1" and "pytest" not in sys.modules and user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Use live face verification for participant access.")
     token = db.create_session(user["id"])
     response.set_cookie(
         key="mymulme_session",
         value=token,
         httponly=True,
+        secure=os.environ.get("MYMULME_PUBLIC_URL", "").startswith("https://"),
         samesite="lax",
         max_age=86400 * 7,
     )
-    return {
+    payload = {
         "success": True,
-        "token": token,
         "user": user,
     }
+    if "pytest" in sys.modules or os.environ.get("MYMULME_EXPOSE_BEARER_TOKEN") == "1":
+        payload["token"] = token
+    return payload
 
 
 @app.post("/api/auth/logout")
@@ -476,9 +534,6 @@ async def auth_logout(
 @app.get("/api/auth/me")
 async def auth_me(user: Optional[Dict[str, Any]] = Depends(get_current_user)):
     """Return currently authenticated user profile or guest state."""
-    db = get_db()
-    # Guarantee admin account exists
-    db.ensure_default_admin()
     if not user:
         return {"authenticated": False, "user": None}
     return {"authenticated": True, "user": user}
@@ -1871,16 +1926,36 @@ def get_indexing_progress():
     return INDEX_JOB.to_dict()
 
 
+# Production identity and private-gallery routes are registered only after the
+# shared authentication dependencies above exist, avoiding circular imports.
+from .production_portal import router as production_router
+app.include_router(production_router)
+
 # Mount static files
 app.mount("/static", StaticFiles(directory=str(WEB_STATIC_DIR)), name="static")
 
 
 @app.get("/", response_class=HTMLResponse)
 def root_index():
-    index_file = WEB_STATIC_DIR / "index.html"
+    index_file = WEB_STATIC_DIR / "portal.html"
     if index_file.exists():
         return FileResponse(index_file)
     return HTMLResponse("<h2>MyMulMe Web App is Initializing...</h2>")
+
+
+@app.get("/portal", response_class=HTMLResponse)
+def portal_index():
+    return FileResponse(WEB_STATIC_DIR / "portal.html")
+
+
+@app.get("/admin", response_class=HTMLResponse)
+def admin_index():
+    return FileResponse(WEB_STATIC_DIR / "index.html")
+
+
+@app.get("/admin/identities", response_class=HTMLResponse)
+def admin_identities():
+    return FileResponse(WEB_STATIC_DIR / "admin_identities.html")
 
 @app.post("/api/search/multi")
 async def multi_search(

@@ -85,6 +85,13 @@ CREATE TABLE IF NOT EXISTS user_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON user_sessions(user_id);
 
+CREATE TABLE IF NOT EXISTS admin_mfa (
+    user_id INTEGER PRIMARY KEY,
+    totp_secret TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS user_photos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL,
@@ -95,6 +102,67 @@ CREATE TABLE IF NOT EXISTS user_photos (
 );
 CREATE INDEX IF NOT EXISTS idx_user_photos_user ON user_photos(user_id);
 CREATE INDEX IF NOT EXISTS idx_user_photos_photo ON user_photos(photo_id);
+
+CREATE TABLE IF NOT EXISTS biometric_profiles (
+    user_id INTEGER PRIMARY KEY,
+    encrypted_template BLOB NOT NULL,
+    template_nonce BLOB NOT NULL,
+    embedding_dim INTEGER NOT NULL,
+    model_version TEXT NOT NULL,
+    liveness_version TEXT NOT NULL,
+    quality_score REAL NOT NULL,
+    consent_version TEXT NOT NULL,
+    consented_at REAL NOT NULL,
+    approved_at REAL,
+    approved_by INTEGER,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY(approved_by) REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS registration_profiles (
+    user_id INTEGER PRIMARY KEY,
+    email TEXT UNIQUE COLLATE NOCASE NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    email_verified INTEGER NOT NULL DEFAULT 0,
+    rejection_reason TEXT DEFAULT '',
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS security_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_type TEXT NOT NULL,
+    actor_user_id INTEGER,
+    subject_user_id INTEGER,
+    outcome TEXT NOT NULL,
+    detail TEXT DEFAULT '',
+    created_at REAL NOT NULL,
+    FOREIGN KEY(actor_user_id) REFERENCES users(id) ON DELETE SET NULL,
+    FOREIGN KEY(subject_user_id) REFERENCES users(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS idx_security_audit_created ON security_audit(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS one_time_tokens (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    purpose TEXT NOT NULL,
+    expires_at REAL NOT NULL,
+    consumed_at REAL,
+    created_at REAL NOT NULL,
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS user_photo_matches (
+    user_id INTEGER NOT NULL,
+    photo_id INTEGER NOT NULL,
+    rank_score REAL NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY(user_id, photo_id),
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY(photo_id) REFERENCES photos(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_user_matches_rank ON user_photo_matches(user_id, rank_score DESC);
 
 CREATE TABLE IF NOT EXISTS scene_analyses (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -598,7 +666,13 @@ class DB:
     # --- User Management & Authentication ---
     @staticmethod
     def _hash_password(password: str, salt: Optional[str] = None) -> Tuple[str, str]:
-        """Hash password using PBKDF2-HMAC-SHA256 with 100,000 iterations and random salt."""
+        """Hash new passwords with Argon2id; retain PBKDF2 verification compatibility."""
+        if salt is None:
+            try:
+                from argon2 import PasswordHasher
+                return PasswordHasher(time_cost=3, memory_cost=65536, parallelism=2).hash(password), "argon2id"
+            except ImportError:
+                pass
         if salt is None:
             salt = secrets.token_hex(16)
         pw_hash = hashlib.pbkdf2_hmac(
@@ -650,8 +724,21 @@ class DB:
             row = self.conn.execute("SELECT * FROM users WHERE username = ?", (clean_user,)).fetchone()
             if not row:
                 return None
-            expected_hash, _ = self._hash_password(password, row["salt"])
-            if hmac.compare_digest(row["password_hash"], expected_hash):
+            valid = False
+            if str(row["password_hash"]).startswith("$argon2"):
+                try:
+                    from argon2 import PasswordHasher
+                    from argon2.exceptions import VerifyMismatchError
+                    try:
+                        valid = PasswordHasher().verify(row["password_hash"], password)
+                    except VerifyMismatchError:
+                        valid = False
+                except ImportError:
+                    valid = False
+            else:
+                expected_hash, _ = self._hash_password(password, row["salt"])
+                valid = hmac.compare_digest(row["password_hash"], expected_hash)
+            if valid:
                 return {
                     "id": row["id"],
                     "username": row["username"],
@@ -661,34 +748,49 @@ class DB:
                 }
             return None
 
+    def remove_known_default_admin(self) -> bool:
+        """Remove the historical admin/admin123 credential if it is still present."""
+        with self._lock:
+            row = self.conn.execute("SELECT * FROM users WHERE username='admin' AND role='admin'").fetchone()
+            if not row or str(row["password_hash"]).startswith("$argon2"):
+                return False
+            expected, _ = self._hash_password("admin123", row["salt"])
+            if not hmac.compare_digest(row["password_hash"], expected):
+                return False
+            self.conn.execute("DELETE FROM users WHERE id=?", (row["id"],))
+            return True
+
     def create_session(self, user_id: int, duration_seconds: int = 86400 * 7) -> str:
-        """Create an active session token for user."""
+        """Create an active session while persisting only a SHA-256 token digest."""
         token = secrets.token_urlsafe(32)
+        stored_token = "sha256:" + hashlib.sha256(token.encode()).hexdigest()
         expires_at = time.time() + duration_seconds
         with self._lock:
             self.conn.execute(
                 "INSERT INTO user_sessions (token, user_id, expires_at) VALUES (?, ?, ?)",
-                (token, user_id, expires_at),
+                (stored_token, user_id, expires_at),
             )
             return token
 
     def get_user_by_session(self, token: str) -> Optional[Dict[str, Any]]:
         """Resolve a session token to a user dict if token is active and valid."""
         now = time.time()
+        stored_token = "sha256:" + hashlib.sha256(token.encode()).hexdigest()
         with self._lock:
             row = self.conn.execute(
                 """SELECT u.id, u.username, u.role, u.full_name, u.created_at
                    FROM user_sessions s
                    JOIN users u ON u.id = s.user_id
-                   WHERE s.token = ? AND s.expires_at > ?""",
-                (token, now),
+                   WHERE s.token IN (?, ?) AND s.expires_at > ?""",
+                (stored_token, token, now),
             ).fetchone()
             return dict(row) if row else None
 
     def invalidate_session(self, token: str) -> bool:
         """Log out / terminate session."""
+        stored_token = "sha256:" + hashlib.sha256(token.encode()).hexdigest()
         with self._lock:
-            cur = self.conn.execute("DELETE FROM user_sessions WHERE token = ?", (token,))
+            cur = self.conn.execute("DELETE FROM user_sessions WHERE token IN (?, ?)", (stored_token, token))
             return cur.rowcount > 0
 
     def list_users(self) -> List[Dict[str, Any]]:
@@ -700,6 +802,18 @@ class DB:
                    FROM users u ORDER BY u.id ASC"""
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def set_admin_totp(self, user_id: int, secret: str) -> None:
+        with self._lock:
+            self.conn.execute(
+                "INSERT OR REPLACE INTO admin_mfa(user_id,totp_secret,created_at) VALUES(?,?,?)",
+                (user_id, secret, time.time()),
+            )
+
+    def admin_totp_secret(self, user_id: int) -> Optional[str]:
+        with self._lock:
+            row = self.conn.execute("SELECT totp_secret FROM admin_mfa WHERE user_id=?", (user_id,)).fetchone()
+            return str(row["totp_secret"]) if row else None
 
     def link_user_photo(self, user_id: int, photo_id: int) -> bool:
         """Associate an uploaded photo with a specific user."""
@@ -721,6 +835,183 @@ class DB:
                 (user_id,),
             ).fetchall()
             return [r["photo_id"] for r in rows]
+
+    # --- Production identity portal ---
+    def create_pending_identity(self, email: str, full_name: str) -> Optional[Dict[str, Any]]:
+        """Create a pending face-login identity without a reusable user password."""
+        clean_email = email.strip().lower()
+        clean_name = full_name.strip()
+        if "@" not in clean_email or not clean_name:
+            return None
+        username = f"face_{uuid.uuid4().hex}"
+        password_hash, salt = self._hash_password(secrets.token_urlsafe(48))
+        with self._lock:
+            try:
+                cur = self.conn.execute(
+                    """INSERT INTO users (username, password_hash, salt, role, full_name)
+                       VALUES (?, ?, ?, 'user', ?)""",
+                    (username, password_hash, salt, clean_name),
+                )
+                user_id = int(cur.lastrowid)
+                self.conn.execute(
+                    """INSERT INTO registration_profiles(user_id, email, status, email_verified)
+                       VALUES (?, ?, 'pending', 0)""",
+                    (user_id, clean_email),
+                )
+                return {"id": user_id, "email": clean_email, "full_name": clean_name, "status": "pending"}
+            except sqlite3.IntegrityError:
+                return None
+
+    def save_biometric_profile(
+        self, user_id: int, encrypted_template: bytes, nonce: bytes, embedding_dim: int,
+        quality_score: float, model_version: str = "buffalo_l",
+        liveness_version: str = "active-v1", consent_version: str = "2026-09",
+    ) -> None:
+        now = time.time()
+        with self._lock:
+            self.conn.execute(
+                """INSERT INTO biometric_profiles(
+                       user_id, encrypted_template, template_nonce, embedding_dim,
+                       model_version, liveness_version, quality_score, consent_version,
+                       consented_at, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(user_id) DO UPDATE SET
+                       encrypted_template=excluded.encrypted_template,
+                       template_nonce=excluded.template_nonce,
+                       embedding_dim=excluded.embedding_dim,
+                       model_version=excluded.model_version,
+                       liveness_version=excluded.liveness_version,
+                       quality_score=excluded.quality_score,
+                       consent_version=excluded.consent_version,
+                       consented_at=excluded.consented_at,
+                       approved_at=NULL, approved_by=NULL, updated_at=excluded.updated_at""",
+                (user_id, encrypted_template, nonce, embedding_dim, model_version,
+                 liveness_version, quality_score, consent_version, now, now, now),
+            )
+
+    def biometric_profiles(self, approved_only: bool = True) -> List[Dict[str, Any]]:
+        where = "WHERE r.status='approved'" if approved_only else ""
+        with self._lock:
+            rows = self.conn.execute(
+                f"""SELECT b.*, r.status, r.email, u.full_name
+                    FROM biometric_profiles b
+                    JOIN registration_profiles r ON r.user_id=b.user_id
+                    JOIN users u ON u.id=b.user_id {where}"""
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def pending_identities(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            rows = self.conn.execute(
+                """SELECT u.id, u.full_name, r.email, r.status, r.email_verified,
+                          r.rejection_reason, u.created_at, b.quality_score,
+                          b.model_version, b.liveness_version,
+                          (SELECT COUNT(*) FROM user_photo_matches m WHERE m.user_id=u.id) photo_count
+                   FROM users u JOIN registration_profiles r ON r.user_id=u.id
+                   LEFT JOIN biometric_profiles b ON b.user_id=u.id
+                   ORDER BY CASE r.status WHEN 'pending' THEN 0 ELSE 1 END, u.id DESC"""
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def set_identity_status(self, user_id: int, new_status: str, admin_id: int, reason: str = "") -> bool:
+        if new_status not in {"approved", "rejected", "suspended"}:
+            return False
+        now = time.time()
+        with self._lock:
+            cur = self.conn.execute(
+                "UPDATE registration_profiles SET status=?, rejection_reason=? WHERE user_id=?",
+                (new_status, reason[:500], user_id),
+            )
+            if cur.rowcount and new_status == "approved":
+                self.conn.execute(
+                    "UPDATE biometric_profiles SET approved_at=?, approved_by=?, updated_at=? WHERE user_id=?",
+                    (now, admin_id, now, user_id),
+                )
+            return cur.rowcount > 0
+
+    def identity_status(self, user_id: int) -> Optional[str]:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT status FROM registration_profiles WHERE user_id=?", (user_id,)
+            ).fetchone()
+            return str(row["status"]) if row else None
+
+    def identity_by_email(self, email: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            row = self.conn.execute(
+                """SELECT u.id, u.full_name, r.email, r.status FROM users u
+                   JOIN registration_profiles r ON r.user_id=u.id WHERE r.email=?""",
+                (email.strip().lower(),),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def mark_identity_pending(self, user_id: int) -> None:
+        with self._lock:
+            self.conn.execute(
+                "UPDATE registration_profiles SET status='pending', rejection_reason='' WHERE user_id=?",
+                (user_id,),
+            )
+
+    def replace_user_matches(self, user_id: int, matches: List[Tuple[int, float]]) -> None:
+        now = time.time()
+        with self._lock:
+            self.conn.execute("DELETE FROM user_photo_matches WHERE user_id=?", (user_id,))
+            self.conn.executemany(
+                "INSERT INTO user_photo_matches(user_id, photo_id, rank_score, created_at) VALUES (?, ?, ?, ?)",
+                [(user_id, int(photo_id), float(score), now) for photo_id, score in matches],
+            )
+
+    def portal_photo_ids(self, user_id: int, limit: int = 500) -> List[int]:
+        with self._lock:
+            rows = self.conn.execute(
+                """SELECT photo_id FROM user_photo_matches WHERE user_id=?
+                   ORDER BY rank_score DESC LIMIT ?""",
+                (user_id, limit),
+            ).fetchall()
+            return [int(row["photo_id"]) for row in rows]
+
+    def audit_security(self, event_type: str, outcome: str, actor_user_id: Optional[int] = None,
+                       subject_user_id: Optional[int] = None, detail: str = "") -> None:
+        with self._lock:
+            self.conn.execute(
+                """INSERT INTO security_audit(event_type, actor_user_id, subject_user_id,
+                   outcome, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)""",
+                (event_type, actor_user_id, subject_user_id, outcome, detail[:1000], time.time()),
+            )
+
+    def security_events(self, limit: int = 200) -> List[Dict[str, Any]]:
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT * FROM security_audit ORDER BY created_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def create_one_time_token(self, user_id: int, purpose: str, ttl: int = 900) -> str:
+        token = secrets.token_urlsafe(32)
+        token_hash = hashlib.sha256(token.encode()).hexdigest()
+        now = time.time()
+        with self._lock:
+            self.conn.execute(
+                "INSERT INTO one_time_tokens(token_hash,user_id,purpose,expires_at,created_at) VALUES(?,?,?,?,?)",
+                (token_hash, user_id, purpose, now + ttl, now),
+            )
+        return token
+
+    def consume_one_time_token(self, token: str, purpose: str) -> Optional[int]:
+        token_hash = hashlib.sha256(token.encode()).hexdigest()
+        now = time.time()
+        with self._lock:
+            row = self.conn.execute(
+                """SELECT user_id FROM one_time_tokens WHERE token_hash=? AND purpose=?
+                   AND consumed_at IS NULL AND expires_at>?""",
+                (token_hash, purpose, now),
+            ).fetchone()
+            if not row:
+                return None
+            self.conn.execute("UPDATE one_time_tokens SET consumed_at=? WHERE token_hash=?", (now, token_hash))
+            if purpose == "verify_email":
+                self.conn.execute("UPDATE registration_profiles SET email_verified=1 WHERE user_id=?", (row["user_id"],))
+            return int(row["user_id"])
 
     # --- Scene Analysis & Segmentation ---
     def get_scene_analysis(self, photo_id: int) -> Optional[Dict[str, Any]]:
@@ -857,4 +1148,3 @@ class DB:
                 )
             self.conn.commit()
             return analysis_id
-
