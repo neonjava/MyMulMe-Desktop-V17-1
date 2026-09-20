@@ -50,13 +50,14 @@
       <div class="camera-layout">
         <div class="camera-stage">
           <video id="cameraVideo" autoplay playsinline muted></video><canvas id="captureCanvas" hidden></canvas>
-          <div class="face-guide"><i></i></div><div class="camera-state"><span></span> Camera live</div>
+          <div class="camera-state"><span></span> Camera live</div>
+          <div class="pose-progress"><div id="poseProgressFill"></div></div>
         </div>
         <aside class="challenge-panel">
           <span class="step">Live verification</span><h2 id="challengeTitle">Get ready</h2>
           <p id="challengeHelp">Keep one face inside the guide in even lighting.</p>
           <div id="challengeSteps" class="challenge-steps"></div>
-          <button id="captureStepBtn" class="primary wide">Start verification</button>
+          <div id="poseStatus" class="pose-status">Preparing camera…</div>
           <div id="cameraError" class="notice error" hidden></div>
           <small>Three temporary face views are processed in memory and are never saved to your gallery.</small>
         </aside>

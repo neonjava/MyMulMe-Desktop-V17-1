@@ -119,6 +119,8 @@ def _consume_challenge(challenge_id: str, purpose: str) -> dict[str, Any]:
             raise HTTPException(400, "Invalid or already-used camera challenge.")
         if item["created_at"] < time.time() - CHALLENGE_TTL:
             raise HTTPException(400, "Camera challenge expired. Start again.")
+        if item.get("verified_poses") != ["forward", "right", "left"]:
+            raise HTTPException(400, "Complete the automatic forward, right, and left camera checks.")
         item["used"] = True
         return dict(item)
 
@@ -227,6 +229,68 @@ class AdminDecision(BaseModel):
 
 class RecoveryStart(BaseModel):
     email: str = Field(min_length=5, max_length=254)
+
+
+def _pose_yaw(face: dict[str, Any]) -> Optional[float]:
+    """Estimate horizontal head turn from InsightFace eye and nose keypoints."""
+    points = face.get("kps") or []
+    if len(points) < 3:
+        return None
+    left_eye, right_eye, nose = points[0], points[1], points[2]
+    eye_distance = abs(float(right_eye[0]) - float(left_eye[0]))
+    if eye_distance < 2:
+        return None
+    eye_midpoint = (float(left_eye[0]) + float(right_eye[0])) / 2.0
+    return (float(nose[0]) - eye_midpoint) / eye_distance
+
+
+@router.post("/camera/pose")
+async def verify_camera_pose(
+    challenge_id: str = Form(...), step: str = Form(...), frame: UploadFile = File(...),
+):
+    if step not in {"forward", "right", "left"}:
+        raise HTTPException(400, "Unknown camera pose.")
+    with _challenge_lock:
+        challenge = _challenges.get(challenge_id)
+        if not challenge or challenge.get("used") or challenge["created_at"] < time.time() - CHALLENGE_TTL:
+            raise HTTPException(400, "Camera challenge expired. Start again.")
+        verified = challenge.setdefault("verified_poses", [])
+        expected = ["forward", "right", "left"][len(verified)] if len(verified) < 3 else None
+        if step != expected:
+            raise HTTPException(409, "Complete camera poses in order.")
+    data = await _read_capture(frame)
+    image = Image.open(io.BytesIO(data)).convert("RGB")
+    with tempfile.NamedTemporaryFile(suffix=".jpg") as tmp:
+        image.save(tmp.name, "JPEG", quality=90)
+        faces = await _wb().asyncio.to_thread(COORDINATOR.detect_faces, tmp.name)
+    if len(faces) != 1:
+        return {"verified": False, "message": "Keep one face clearly visible"}
+    face = faces[0]
+    x1, y1, x2, y2 = [float(v) for v in face["bbox"]]
+    face_ratio = max(0.0, x2 - x1) * max(0.0, y2 - y1) / max(1.0, image.width * image.height)
+    if float(face.get("det_score", 0)) < 0.65 or face_ratio < 0.035:
+        return {"verified": False, "message": "Move closer and face a brighter light"}
+    yaw = _pose_yaw(face)
+    if yaw is None:
+        return {"verified": False, "message": "Hold your full face inside the camera"}
+    with _challenge_lock:
+        challenge = _challenges[challenge_id]
+        if step == "forward":
+            if abs(yaw) > 0.20:
+                return {"verified": False, "message": "Look straight at the camera"}
+            challenge["forward_yaw"] = yaw
+        elif step == "right":
+            delta = yaw - float(challenge.get("forward_yaw", 0.0))
+            if abs(delta) < 0.16:
+                return {"verified": False, "message": "Turn your head farther to the right"}
+            challenge["first_turn_sign"] = 1 if delta > 0 else -1
+        else:
+            delta = yaw - float(challenge.get("forward_yaw", 0.0))
+            if abs(delta) < 0.16 or (1 if delta > 0 else -1) == challenge.get("first_turn_sign"):
+                return {"verified": False, "message": "Turn your head to the opposite side"}
+        challenge["verified_poses"].append(step)
+        done = len(challenge["verified_poses"]) == 3
+    return {"verified": True, "done": done, "next_step": None if done else ["forward", "right", "left"][len(challenge["verified_poses"])]}
 
 
 @router.get("/public/config")

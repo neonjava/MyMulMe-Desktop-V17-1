@@ -22,6 +22,7 @@ def _capture_form(challenge: dict, colors=None):
         name: (f"{name}.jpg", _frame(color), "image/jpeg")
         for name, color in zip(("forward", "right", "left"), colors)
     }
+    portal._challenges[challenge["challenge_id"]]["verified_poses"] = ["forward", "right", "left"]
     return data, files
 
 
@@ -34,7 +35,8 @@ def test_private_registration_approval_face_login_and_gallery(isolated_app, monk
     monkeypatch.setattr(
         portal.COORDINATOR,
         "detect_faces",
-        lambda _path: [{"embedding": np.array([1.0, 0.0], dtype=np.float32), "bbox": [20, 10, 140, 110], "det_score": 0.99}],
+        lambda _path: [{"embedding": np.array([1.0, 0.0], dtype=np.float32), "bbox": [20, 10, 140, 110], "det_score": 0.99,
+                        "kps": [[55, 45], [105, 45], [80, 68], [62, 88], [98, 88]]}],
     )
 
     # Registration never creates a reusable participant password and requires email verification.
@@ -95,3 +97,27 @@ def test_registration_requires_consent_and_hides_email_existence(isolated_app):
     recovery = client.post("/api/v1/auth/recovery/start", json={"email": "missing@example.com"})
     assert recovery.status_code == 200
     assert recovery.json() == {"status": "verification_sent"}
+
+
+def test_camera_pose_checks_advance_automatically(isolated_app, monkeypatch):
+    client, _db, _ids, _ = isolated_app
+    portal._challenges.clear()
+    poses = iter((80, 94, 65))  # forward, first side, opposite side
+
+    def detect(_path):
+        nose_x = next(poses)
+        return [{"embedding": np.array([1.0, 0.0], dtype=np.float32),
+                 "bbox": [20, 10, 140, 110], "det_score": 0.99,
+                 "kps": [[55, 45], [105, 45], [nose_x, 68], [62, 88], [98, 88]]}]
+
+    monkeypatch.setattr(portal.COORDINATOR, "detect_faces", detect)
+    challenge = client.post("/api/v1/auth/face/start").json()
+    for index, step in enumerate(("forward", "right", "left")):
+        response = client.post(
+            "/api/v1/camera/pose",
+            data={"challenge_id": challenge["challenge_id"], "step": step},
+            files={"frame": (f"{step}.jpg", _frame((80 + index * 30, 90, 100)), "image/jpeg")},
+        )
+        assert response.status_code == 200
+        assert response.json()["verified"] is True
+    assert response.json()["done"] is True

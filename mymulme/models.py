@@ -331,11 +331,15 @@ class InsightFaceService:
             embedding = getattr(face, "normed_embedding", None)
             if embedding is None:
                 embedding = l2norm(face.embedding)
-            result.append({
+            item = {
                 "embedding": l2norm(embedding),
                 "bbox": [float(x) for x in face.bbox.tolist()],
                 "det_score": float(getattr(face, "det_score", 0.0)),
-            })
+            }
+            keypoints = getattr(face, "kps", None)
+            if keypoints is not None:
+                item["kps"] = [[float(v) for v in point] for point in keypoints.tolist()]
+            result.append(item)
         return result
 
     def best_face_embedding(self, path: str):
