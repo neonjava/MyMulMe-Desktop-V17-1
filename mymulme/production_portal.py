@@ -310,7 +310,13 @@ async def registration_start(payload: RegistrationStart, request: Request):
         raise HTTPException(400, "Biometric processing consent is required.")
     user = _db().create_pending_identity(payload.email, payload.full_name)
     if not user:
-        raise HTTPException(409, "This email is already registered.")
+        existing = _db().identity_by_email(payload.email)
+        enrolled_ids = {int(profile["user_id"]) for profile in _db().biometric_profiles(False)}
+        if not existing or existing["status"] != "pending" or int(existing["id"]) in enrolled_ids:
+            raise HTTPException(409, "This email is already registered.")
+        # Resume an interrupted, email-bound registration that never produced
+        # a biometric template. A fresh one-time link is still required.
+        user = existing
     token = _db().create_one_time_token(user["id"], "verify_email", 900)
     sent = _send_verification(user["email"], token, request)
     _db().audit_security("registration_started", "success", subject_user_id=user["id"])
@@ -347,6 +353,8 @@ async def registration_complete(
 @router.post("/auth/face/start")
 async def face_login_start(request: Request):
     _rate_limit(request, "face-login", maximum=8, window=300)
+    if not _db().biometric_profiles(approved_only=True):
+        raise HTTPException(409, "No approved face profile is available yet. Complete registration and wait for administrator approval.")
     challenge = _new_challenge("login")
     return {"challenge_id": challenge["id"], "steps": ["forward", "right", "left"], "expires_in": CHALLENGE_TTL}
 
@@ -495,6 +503,8 @@ def _build_matches(user_id: int) -> int:
 
 @router.post("/admin/registrations/{user_id}/approve")
 async def approve_registration(user_id: int, admin: dict[str, Any] = Depends(_admin)):
+    if not any(int(profile["user_id"]) == user_id for profile in _db().biometric_profiles(False)):
+        raise HTTPException(409, "This registration has not completed face enrollment.")
     if not _db().set_identity_status(user_id, "approved", int(admin["id"])):
         raise HTTPException(404, "Registration not found.")
     count = await _wb().asyncio.to_thread(_build_matches, user_id)

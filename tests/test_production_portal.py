@@ -111,7 +111,8 @@ def test_camera_pose_checks_advance_automatically(isolated_app, monkeypatch):
                  "kps": [[55, 45], [105, 45], [nose_x, 68], [62, 88], [98, 88]]}]
 
     monkeypatch.setattr(portal.COORDINATOR, "detect_faces", detect)
-    challenge = client.post("/api/v1/auth/face/start").json()
+    created = portal._new_challenge("login")
+    challenge = {"challenge_id": created["id"]}
     for index, step in enumerate(("forward", "right", "left")):
         response = client.post(
             "/api/v1/camera/pose",
@@ -121,3 +122,20 @@ def test_camera_pose_checks_advance_automatically(isolated_app, monkeypatch):
         assert response.status_code == 200
         assert response.json()["verified"] is True
     assert response.json()["done"] is True
+
+
+def test_face_login_is_not_started_without_an_approved_profile(isolated_app):
+    client, _db, _ids, _ = isolated_app
+    response = client.post("/api/v1/auth/face/start")
+    assert response.status_code == 409
+    assert "Complete registration" in response.json()["detail"]
+
+
+def test_interrupted_registration_can_resume(isolated_app):
+    client, _db, _ids, _ = isolated_app
+    payload = {"full_name": "Resume Person", "email": "resume@example.com", "consent": True}
+    first = client.post("/api/v1/registration/start", json=payload)
+    second = client.post("/api/v1/registration/start", json=payload)
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert second.json().get("local_verification_token")
