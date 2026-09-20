@@ -16,13 +16,12 @@ def _frame(color: tuple[int, int, int]) -> bytes:
 
 
 def _capture_form(challenge: dict, colors=None):
-    colors = colors or [(90, 80, 70), (130, 80, 70), (90, 130, 70), (90, 80, 130)]
-    data = {"challenge_id": challenge["challenge_id"], "spoken_phrase": challenge["phrase"]}
+    colors = colors or [(90, 80, 70), (130, 80, 70), (90, 130, 70)]
+    data = {"challenge_id": challenge["challenge_id"]}
     files = {
         name: (f"{name}.jpg", _frame(color), "image/jpeg")
-        for name, color in zip(("neutral", "blink", "turn", "speak"), colors)
+        for name, color in zip(("forward", "right", "left"), colors)
     }
-    files["audio"] = ("challenge.webm", b"temporary-audio", "audio/webm")
     return data, files
 
 
@@ -32,8 +31,6 @@ def test_private_registration_approval_face_login_and_gallery(isolated_app, monk
     portal._attempts.clear()
     monkeypatch.setattr(portal, "_encryption_key", lambda: b"E" * 32)
     monkeypatch.setattr(portal, "_media_key", lambda: b"M" * 32)
-    monkeypatch.setattr(portal, "_verify_speech", lambda _audio, _phrase: None)
-    monkeypatch.setattr(portal, "_verify_active_video", lambda _video: None)
     monkeypatch.setattr(
         portal.COORDINATOR,
         "detect_faces",

@@ -36,8 +36,6 @@ router = APIRouter(prefix="/api/v1")
 _challenge_lock = threading.RLock()
 _challenges: dict[str, dict[str, Any]] = {}
 _attempts: dict[str, list[float]] = {}
-_speech_lock = threading.RLock()
-_speech_model: Any = None
 CHALLENGE_TTL = 300
 CONSENT_VERSION = "2026-09"
 FACE_MATCH_THRESHOLD = float(os.environ.get("MYMULME_FACE_LOGIN_THRESHOLD", "0.46"))
@@ -101,11 +99,9 @@ def _decrypt_embedding(profile: dict[str, Any]) -> np.ndarray:
 
 def _new_challenge(purpose: str, user_id: Optional[int] = None) -> dict[str, Any]:
     challenge_id = secrets.token_urlsafe(24)
-    phrase = str(secrets.randbelow(900) + 100)
-    direction = secrets.choice(["left", "right"])
     record = {
         "id": challenge_id, "purpose": purpose, "user_id": user_id,
-        "phrase": phrase, "direction": direction, "created_at": time.time(), "used": False,
+        "created_at": time.time(), "used": False,
     }
     with _challenge_lock:
         now = time.time()
@@ -151,103 +147,6 @@ async def _read_capture(upload: UploadFile, maximum: int = 8 * 1024 * 1024) -> b
     return data
 
 
-async def _read_audio(upload: UploadFile, maximum: int = 12 * 1024 * 1024) -> bytes:
-    data = await upload.read(maximum + 1)
-    if not data or len(data) > maximum:
-        raise HTTPException(413, "The temporary challenge audio is missing or too large.")
-    return data
-
-
-def _verify_speech(audio: bytes, phrase: str) -> None:
-    """Transcribe temporary challenge audio locally and require the random digits."""
-    global _speech_model
-    suffix = ".webm"
-    path = None
-    try:
-        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-            tmp.write(audio)
-            path = tmp.name
-        with _speech_lock:
-            if _speech_model is None:
-                from faster_whisper import WhisperModel
-                _speech_model = WhisperModel("tiny", device="cpu", compute_type="int8", local_files_only=True)
-            segments, _ = _speech_model.transcribe(path, beam_size=3, vad_filter=True)
-            transcript = " ".join(segment.text for segment in segments).lower()
-        words = {"zero": "0", "one": "1", "two": "2", "three": "3", "four": "4",
-                 "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9"}
-        normalized = "".join(words.get(token.strip(".,!?-"), token) for token in transcript.split())
-        digits = "".join(char for char in normalized if char.isdigit())
-        if phrase not in digits:
-            raise HTTPException(422, "The spoken challenge phrase could not be verified.")
-    except HTTPException:
-        raise
-    except Exception as exc:
-        LOGGER.warning("Speech challenge verification failed: %s", exc)
-        raise HTTPException(503, "Speech verification is temporarily unavailable.")
-    finally:
-        if path:
-            try:
-                Path(path).unlink(missing_ok=True)
-            except OSError:
-                pass
-
-
-def _verify_active_video(video: bytes) -> None:
-    """Require a temporal eye-close event and meaningful head movement in the capture."""
-    import cv2
-    path = None
-    try:
-        with tempfile.NamedTemporaryFile(suffix=".webm", delete=False) as tmp:
-            tmp.write(video)
-            path = tmp.name
-        capture = cv2.VideoCapture(path)
-        face_detector = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
-        eye_detector = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_eye_tree_eyeglasses.xml")
-        centers: list[float] = []
-        eye_counts: list[int] = []
-        seen = 0
-        while seen < 150:
-            ok, frame = capture.read()
-            if not ok:
-                break
-            seen += 1
-            if seen % 3:
-                continue
-            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            faces = face_detector.detectMultiScale(gray, 1.15, 5, minSize=(70, 70))
-            if not len(faces):
-                continue
-            x, y, w, h = max(faces, key=lambda box: box[2] * box[3])
-            centers.append((x + w / 2) / max(1, frame.shape[1]))
-            upper = gray[y:y + int(h * .62), x:x + w]
-            eye_counts.append(min(2, len(eye_detector.detectMultiScale(upper, 1.12, 4, minSize=(14, 14)))))
-        capture.release()
-        if len(centers) < 8:
-            raise HTTPException(422, "The live recording was too short or the face was not continuously visible.")
-        if max(centers) - min(centers) < 0.045:
-            raise HTTPException(422, "The requested head turn was not detected.")
-        # A blink is an open → closed → open pattern. If the eye cascade cannot
-        # establish an open baseline (glasses/lighting), the multi-frame face
-        # and movement checks remain mandatory instead of causing exclusion.
-        if max(eye_counts, default=0) >= 1:
-            first_open = next((i for i, count in enumerate(eye_counts) if count >= 1), None)
-            closed = next((i for i, count in enumerate(eye_counts) if first_open is not None and i > first_open and count == 0), None)
-            reopened = next((i for i, count in enumerate(eye_counts) if closed is not None and i > closed and count >= 1), None)
-            if closed is None or reopened is None:
-                raise HTTPException(422, "The requested blink sequence was not detected.")
-    except HTTPException:
-        raise
-    except Exception as exc:
-        LOGGER.warning("Temporal liveness verification failed: %s", exc)
-        raise HTTPException(422, "The live camera sequence could not be verified.")
-    finally:
-        if path:
-            try:
-                Path(path).unlink(missing_ok=True)
-            except OSError:
-                pass
-
-
 def _detect(data: bytes, label: str) -> tuple[np.ndarray, float, tuple[int, int], Image.Image]:
     image = Image.open(io.BytesIO(data)).convert("RGB")
     with tempfile.NamedTemporaryFile(suffix=".jpg") as tmp:
@@ -271,16 +170,16 @@ def _pixel_change(first: Image.Image, second: Image.Image) -> float:
 
 
 def _verify_sequence(frames: list[bytes]) -> tuple[np.ndarray, float]:
-    if len(frames) != 4:
-        raise HTTPException(400, "The complete four-step liveness sequence is required.")
+    if len(frames) != 3:
+        raise HTTPException(400, "The forward, right, and left face captures are required.")
     detected = [_detect(data, f"Step {index + 1}") for index, data in enumerate(frames)]
     vectors = [item[0] for item in detected]
     similarities = [float(np.dot(vectors[0], vector)) for vector in vectors[1:]]
     if min(similarities) < 0.38:
         raise HTTPException(422, "The same person must remain in view for the whole challenge.")
     changes = [_pixel_change(detected[0][3], item[3]) for item in detected[1:]]
-    if sum(change >= 2.0 for change in changes) < 2:
-        raise HTTPException(422, "No live movement was detected. Repeat the requested actions.")
+    if not all(change >= 2.0 for change in changes):
+        raise HTTPException(422, "The right and left head turns were not detected clearly.")
     quality = min(1.0, min(item[1] for item in detected) * 5.0)
     template = l2norm(np.mean(np.stack(vectors), axis=0))
     return template, quality
@@ -336,7 +235,7 @@ async def public_config():
         "registration_enabled": True,
         "camera_required": True,
         "consent_version": CONSENT_VERSION,
-        "liveness_assurance": "pilot-active-challenge",
+        "liveness_assurance": "three-pose-face-check",
     }
 
 
@@ -363,22 +262,16 @@ async def registration_verify(token: str = Form(...)):
     if user_id is None:
         raise HTTPException(400, "Verification link is invalid or expired.")
     challenge = _new_challenge("enroll", user_id)
-    return {"challenge_id": challenge["id"], "direction": challenge["direction"], "phrase": challenge["phrase"], "expires_in": CHALLENGE_TTL}
+    return {"challenge_id": challenge["id"], "steps": ["forward", "right", "left"], "expires_in": CHALLENGE_TTL}
 
 
 @router.post("/registration/complete")
 async def registration_complete(
-    challenge_id: str = Form(...), spoken_phrase: str = Form(...),
-    neutral: UploadFile = File(...), blink: UploadFile = File(...),
-    turn: UploadFile = File(...), speak: UploadFile = File(...), audio: UploadFile = File(...),
+    challenge_id: str = Form(...), forward: UploadFile = File(...),
+    right: UploadFile = File(...), left: UploadFile = File(...),
 ):
     challenge = _consume_challenge(challenge_id, "enroll")
-    if spoken_phrase.strip() != challenge["phrase"]:
-        raise HTTPException(422, "The spoken challenge phrase did not match.")
-    frames = [await _read_capture(item) for item in (neutral, blink, turn, speak)]
-    audio_bytes = await _read_audio(audio)
-    await _wb().asyncio.to_thread(_verify_active_video, audio_bytes)
-    await _wb().asyncio.to_thread(_verify_speech, audio_bytes, challenge["phrase"])
+    frames = [await _read_capture(item) for item in (forward, right, left)]
     template, quality = await _wb().asyncio.to_thread(_verify_sequence, frames)
     user_id = int(challenge["user_id"])
     encrypted, nonce = _encrypt_embedding(template, user_id)
@@ -391,7 +284,7 @@ async def registration_complete(
 async def face_login_start(request: Request):
     _rate_limit(request, "face-login", maximum=8, window=300)
     challenge = _new_challenge("login")
-    return {"challenge_id": challenge["id"], "direction": challenge["direction"], "phrase": challenge["phrase"], "expires_in": CHALLENGE_TTL}
+    return {"challenge_id": challenge["id"], "steps": ["forward", "right", "left"], "expires_in": CHALLENGE_TTL}
 
 
 @router.post("/auth/recovery/start")
@@ -415,22 +308,16 @@ async def recovery_verify(token: str = Form(...)):
     if user_id is None:
         raise HTTPException(400, "Recovery link is invalid or expired.")
     challenge = _new_challenge("recover", user_id)
-    return {"challenge_id": challenge["id"], "direction": challenge["direction"], "phrase": challenge["phrase"], "expires_in": CHALLENGE_TTL}
+    return {"challenge_id": challenge["id"], "steps": ["forward", "right", "left"], "expires_in": CHALLENGE_TTL}
 
 
 @router.post("/auth/recovery/complete")
 async def recovery_complete(
-    challenge_id: str = Form(...), spoken_phrase: str = Form(...),
-    neutral: UploadFile = File(...), blink: UploadFile = File(...),
-    turn: UploadFile = File(...), speak: UploadFile = File(...), audio: UploadFile = File(...),
+    challenge_id: str = Form(...), forward: UploadFile = File(...),
+    right: UploadFile = File(...), left: UploadFile = File(...),
 ):
     challenge = _consume_challenge(challenge_id, "recover")
-    if spoken_phrase.strip() != challenge["phrase"]:
-        raise HTTPException(422, "The spoken challenge phrase did not match.")
-    frames = [await _read_capture(item) for item in (neutral, blink, turn, speak)]
-    evidence = await _read_audio(audio)
-    await _wb().asyncio.to_thread(_verify_active_video, evidence)
-    await _wb().asyncio.to_thread(_verify_speech, evidence, challenge["phrase"])
+    frames = [await _read_capture(item) for item in (forward, right, left)]
     template, quality = await _wb().asyncio.to_thread(_verify_sequence, frames)
     user_id = int(challenge["user_id"])
     encrypted, nonce = _encrypt_embedding(template, user_id)
@@ -442,18 +329,11 @@ async def recovery_complete(
 
 @router.post("/auth/face/complete")
 async def face_login_complete(
-    response: Response, request: Request, challenge_id: str = Form(...), spoken_phrase: str = Form(...),
-    neutral: UploadFile = File(...), blink: UploadFile = File(...),
-    turn: UploadFile = File(...), speak: UploadFile = File(...), audio: UploadFile = File(...),
+    response: Response, request: Request, challenge_id: str = Form(...),
+    forward: UploadFile = File(...), right: UploadFile = File(...), left: UploadFile = File(...),
 ):
-    challenge = _consume_challenge(challenge_id, "login")
-    if spoken_phrase.strip() != challenge["phrase"]:
-        _db().audit_security("face_login", "phrase_failed")
-        raise HTTPException(401, "Live face verification failed.")
-    frames = [await _read_capture(item) for item in (neutral, blink, turn, speak)]
-    evidence = await _read_audio(audio)
-    await _wb().asyncio.to_thread(_verify_active_video, evidence)
-    await _wb().asyncio.to_thread(_verify_speech, evidence, challenge["phrase"])
+    _consume_challenge(challenge_id, "login")
+    frames = [await _read_capture(item) for item in (forward, right, left)]
     candidate, _ = await _wb().asyncio.to_thread(_verify_sequence, frames)
     scored = []
     for profile in _db().biometric_profiles(approved_only=True):

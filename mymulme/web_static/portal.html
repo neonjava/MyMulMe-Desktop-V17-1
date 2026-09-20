@@ -38,7 +38,7 @@
         <form id="registerForm">
           <label>Full name<input id="fullName" required minlength="2" autocomplete="name"></label>
           <label>Email address<input id="email" required type="email" autocomplete="email"></label>
-          <label class="consent"><input id="consent" type="checkbox" required><span>I consent to an encrypted facial template being created to find my photos. Camera frames and audio are deleted immediately after processing.</span></label>
+          <label class="consent"><input id="consent" type="checkbox" required><span>I consent to an encrypted facial template being created to find my photos. Camera frames are deleted immediately after processing.</span></label>
           <button class="primary wide" type="submit">Verify email and continue</button>
         </form>
         <div id="registerStatus" class="notice" hidden></div>
@@ -58,7 +58,7 @@
           <div id="challengeSteps" class="challenge-steps"></div>
           <button id="captureStepBtn" class="primary wide">Start verification</button>
           <div id="cameraError" class="notice error" hidden></div>
-          <small>Four temporary frames are processed in memory and are never saved to your gallery.</small>
+          <small>Three temporary face views are processed in memory and are never saved to your gallery.</small>
         </aside>
       </div>
     </section>

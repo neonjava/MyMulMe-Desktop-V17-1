@@ -3323,3 +3323,59 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   background: rgba(244, 247, 251, 0.84);
   color: #172033;
 }
+
+/* Production portal visual alignment: shared blue/violet light system */
+body.macos-theme {
+  --bg-app: #f7f9ff;
+  --bg-sidebar: rgba(251, 252, 255, 0.9);
+  --border-subtle: #e5e9f2;
+  --border-strong: #d6ddea;
+  --text-main: #162033;
+  --text-muted: #667085;
+  --text-secondary: #475467;
+  --accent-blue: #3563ef;
+  --accent-blue-hover: #2d52d5;
+  --accent-blue-light: #edf2ff;
+  background:
+    radial-gradient(circle at 92% 8%, rgba(124, 58, 237, 0.09), transparent 30%),
+    radial-gradient(circle at 5% 88%, rgba(37, 189, 235, 0.09), transparent 28%),
+    #f7f9ff;
+}
+.mac-header {
+  height: 58px;
+  background: rgba(251, 252, 255, 0.86);
+  border-color: rgba(22, 32, 51, 0.08);
+}
+.app-title { font-weight: 760; letter-spacing: -0.02em; }
+.app-badge {
+  color: #4f46e5;
+  background: #eef2ff;
+  border-color: #c7d2fe;
+}
+.mac-sidebar {
+  background: rgba(251, 252, 255, 0.88);
+  backdrop-filter: blur(18px);
+}
+.nav-item.active {
+  color: #3158dc;
+  background: linear-gradient(135deg, #eaf1ff, #f0ebff);
+}
+.mac-btn.primary,
+.panel-action-bar .mac-btn.primary {
+  color: #fff;
+  border-color: transparent;
+  background: linear-gradient(135deg, #3563ef, #7c3aed);
+  box-shadow: 0 8px 20px rgba(53, 99, 239, 0.2);
+}
+.mac-btn.primary:hover {
+  background: linear-gradient(135deg, #2d52d5, #6d28d9);
+}
+.panel-card,
+.photo-card,
+.mac-modal .modal-card {
+  border-color: #e5e9f2;
+  border-radius: 14px;
+  box-shadow: 0 8px 26px rgba(35, 49, 86, 0.07);
+}
+.content-toolbar { background: rgba(255, 255, 255, 0.82); }
+.view-title { letter-spacing: -0.03em; color: #162033; }

@@ -4,8 +4,8 @@
 
 - Public landing page at `/` and `/portal`.
 - Name and email registration, email verification, explicit biometric consent, and administrator approval.
-- Randomized blink, head-turn, and spoken-number challenges.
-- Server-side temporal video checks and local Whisper transcription of the spoken phrase.
+- Simple three-pose camera verification: forward, turn right, and turn left.
+- Server-side face continuity, identity consistency, image-change, and face-quality checks across all three views.
 - Encrypted InsightFace templates; capture frames and WebM evidence are temporary and deleted after processing.
 - Face-only participant login with a fixed minimum score and best-versus-second-best margin.
 - Photo-only private gallery with opaque, expiring media URLs and no identifiers or metadata.
@@ -42,11 +42,11 @@ Camera and microphone access requires HTTPS outside localhost. Create a named Cl
 
 ## Security and accuracy limits
 
-This is a self-hosted pilot presentation-attack detector. It checks temporal face visibility, eye-close patterns when measurable, head movement, randomized speech, frame changes, and consistent InsightFace identity. It is stronger than still-photo matching, but it is not a certified defense against sophisticated real-time deepfake or virtual-camera injection.
+This is a self-hosted pilot presentation-attack detector. It checks one-face visibility, head-pose image changes, and consistent InsightFace identity across forward, right, and left views. It is stronger than still-photo matching, but it is not a certified defense against sophisticated real-time deepfake or virtual-camera injection.
 
 Before inviting real participants:
 
-- Test printed photographs, phone displays, prerecorded video, virtual cameras, wrong phrases, multiple faces, darkness, glasses, and head coverings.
+- Test printed photographs, phone displays, prerecorded video, virtual cameras, unchanged poses, multiple faces, darkness, glasses, and head coverings.
 - Label a representative set of genuine and impostor attempts and calibrate the login threshold and margin.
 - Review each initial gallery for false matches.
 - Configure SMTP; local verification tokens are returned only to loopback clients when SMTP is absent.
