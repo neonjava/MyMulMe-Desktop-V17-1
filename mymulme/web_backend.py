@@ -77,10 +77,9 @@ async def lifespan(app: FastAPI):
             except Exception as e:
                 LOGGER.info("Background pre-warm skipped or deferred: %s", e)
         t = threading.Thread(target=_warmup_worker, daemon=True, name="ModelPreWarm")
-
-        t = threading.Thread(target=_warmup_worker, daemon=True, name="ModelPreWarm")
         t.start()
-    start_backfill()
+    if "pytest" not in sys.modules and os.environ.get("MYMULME_AUTO_BACKFILL", "0") == "1":
+        start_backfill()
     yield
 
 
@@ -2099,7 +2098,7 @@ async def multi_search(
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/admin/backfill-hashes")
-def start_backfill(admin: Dict[str, Any] = Depends(require_admin)):
+def start_hash_backfill_route(admin: Dict[str, Any] = Depends(require_admin)):
     """Start the background hash backfill and deduplication grouping job."""
     from mymulme.tasks import BACKFILL_JOB
     started = BACKFILL_JOB.start()
