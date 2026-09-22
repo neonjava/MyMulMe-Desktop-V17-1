@@ -984,11 +984,32 @@
       if (elements.hybridSelectedFaceDisplay) {
         elements.hybridSelectedFaceDisplay.textContent = state.hybridSelectedFace.name;
       }
-      elements.selectedFaceLabel.textContent = `Selected Photo: ${data.filename} (${data.faces.length} detected face${data.faces.length === 1 ? '' : 's'})`;
+      elements.selectedFaceLabel.textContent = data.filename;
+      const faceReferencePreview = document.getElementById('faceReferencePreview');
+      const faceReferenceThumb = document.getElementById('faceReferenceThumb');
+      const faceReferenceDetail = document.getElementById('faceReferenceDetail');
+      if (faceReferencePreview) faceReferencePreview.style.display = 'block';
+      if (faceReferenceThumb) faceReferenceThumb.src = data.thumb_url;
+      if (faceReferenceDetail) {
+        faceReferenceDetail.textContent = data.faces.length
+          ? `${data.faces.length} face${data.faces.length === 1 ? '' : 's'} detected · search uses the primary face. For another face, use Find Matching in the Inspector.`
+          : 'No indexed face found in this photo. Select another photo.';
+      }
+      const multiSelectedFaceDisplay = document.getElementById('multiSelectedFaceDisplay');
+      const multiSelectedFaceMeta = document.getElementById('multiSelectedFaceMeta');
+      const multiSelectedFaceThumb = document.getElementById('multiSelectedFaceThumb');
+      if (multiSelectedFaceDisplay) multiSelectedFaceDisplay.textContent = data.filename;
+      if (multiSelectedFaceMeta) multiSelectedFaceMeta.textContent = data.faces.length
+        ? `${data.faces.length} face${data.faces.length === 1 ? '' : 's'} detected · primary face selected`
+        : 'No indexed face found in this photo.';
+      if (multiSelectedFaceThumb) {
+        multiSelectedFaceThumb.src = data.thumb_url;
+        multiSelectedFaceThumb.style.display = 'block';
+      }
       if (elements.searchSelectedFaceBtn) {
         if (data.faces.length > 0) {
           if (elements.searchSelectedFaceBtn) elements.searchSelectedFaceBtn.style.display =  'inline-flex';
-          elements.searchSelectedFaceBtn.textContent = `Search Matching Faces (${data.faces.length})`;
+          elements.searchSelectedFaceBtn.textContent = 'Find primary face';
         } else {
           if (elements.searchSelectedFaceBtn) elements.searchSelectedFaceBtn.style.display =  'none';
         }
@@ -2434,8 +2455,12 @@
     // Face Mode Tabs
     document.querySelectorAll('.mode-tab').forEach(tab => {
       tab.addEventListener('click', () => {
-        document.querySelectorAll('.mode-tab').forEach(t => t.classList.remove('active'));
+        document.querySelectorAll('.mode-tab').forEach(t => {
+          t.classList.remove('active');
+          t.setAttribute('aria-selected', 'false');
+        });
         tab.classList.add('active');
+        tab.setAttribute('aria-selected', 'true');
 
         const mode = tab.dataset.faceMode;
         state.faceSearchMode = mode;
@@ -2872,15 +2897,13 @@ document.addEventListener("DOMContentLoaded", () => {
             multiModeUploadBtn.classList.remove('active');
             multiModeLibraryBtn.setAttribute('aria-selected', 'true');
             multiModeUploadBtn.setAttribute('aria-selected', 'false');
-            if (multiLibraryTargetSection) multiLibraryTargetSection.style.display = 'block';
+            if (multiLibraryTargetSection) multiLibraryTargetSection.style.display = 'flex';
             if (multiUploadTargetSection) multiUploadTargetSection.style.display = 'none';
             const selected = window.mymulmeSelectedPhotoId;
             const display = document.getElementById('multiSelectedFaceDisplay');
-            if (display) {
-                display.textContent = selected
-                    ? `Using selected photo #${selected}`
-                    : 'Select a photo in the library first';
-            }
+            if (!selected && display) display.textContent = 'Select a photo in the library';
+            const meta = document.getElementById('multiSelectedFaceMeta');
+            if (!selected && meta) meta.textContent = 'Click a gallery photo to use its primary face.';
         });
     }
 

@@ -295,9 +295,15 @@ def test_multi_search_upload_targeted_photo(isolated_web_server):
         driver.execute_script("document.getElementById('inspectorDetails').style.display = 'none';")
         assert library_section.is_displayed(), "Library section should be visible after switching tabs"
         assert not upload_section.is_displayed(), "Upload section should be hidden"
+        card = driver.find_element(By.CSS_SELECTOR, "#photoGrid .photo-card")
+        driver.execute_script("arguments[0].click();", card)
+        wait.until(lambda d: d.find_element(By.ID, "multiSelectedFaceDisplay").get_attribute("textContent").endswith(".jpg"))
+        assert driver.find_element(By.ID, "multiSelectedFaceThumb").is_displayed()
+        assert driver.find_element(By.ID, "multiModeLibraryBtn").get_attribute("aria-selected") == "true"
 
         # 4. Switch back to Upload mode
         driver.find_element(By.ID, "multiModeUploadBtn").click()
+        assert driver.find_element(By.ID, "multiModeUploadBtn").get_attribute("aria-selected") == "true"
         time.sleep(0.2)
         driver.execute_script("document.getElementById('inspectorDetails').style.display = 'none';")
         # assert upload_section.is_displayed(), "Upload section should be visible again"

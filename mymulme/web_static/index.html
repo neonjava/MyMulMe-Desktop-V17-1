@@ -202,15 +202,22 @@
         <!-- Face Search Form -->
         <div id="faceSearchForm" class="search-form" style="display:none">
           <div class="face-search-options">
-            <div class="face-mode-tabs">
-              <button class="mode-tab active" data-face-mode="library">Select from Library</button>
-              <button class="mode-tab" data-face-mode="upload">Upload Reference Image</button>
+            <div class="face-mode-tabs" role="tablist" aria-label="Reference photo source">
+              <button type="button" class="mode-tab active" data-face-mode="library" role="tab" aria-selected="true" aria-controls="faceLibraryPicker">Library photo</button>
+              <button type="button" class="mode-tab" data-face-mode="upload" role="tab" aria-selected="false" aria-controls="faceUploadPicker">Upload a photo</button>
             </div>
 
             <div id="faceLibraryPicker" class="face-picker-section">
-              <div class="picker-instruction">
-                <span id="selectedFaceLabel">Select any photo in your library, then click <strong>"Search Matching Faces"</strong>.</span>
-                <button type="button" id="searchSelectedFaceBtn" class="mac-btn sm primary" style="display:none">Search Matching Faces</button>
+              <div class="face-reference-card">
+                <div class="face-reference-preview" id="faceReferencePreview" style="display:none">
+                  <img id="faceReferenceThumb" alt="Selected reference photo">
+                </div>
+                <div class="face-reference-copy">
+                  <span class="source-eyebrow">Reference photo</span>
+                  <strong id="selectedFaceLabel">Select a photo from the library</strong>
+                  <span id="faceReferenceDetail">Choose a photo to find other images of its primary face.</span>
+                </div>
+                <button type="button" id="searchSelectedFaceBtn" class="mac-btn sm primary" style="display:none">Find primary face</button>
               </div>
             </div>
 
@@ -231,8 +238,8 @@
         <div id="multiSearchForm" class="search-form multi-search-form" style="display:none">
           <div class="multi-search-heading">
             <div>
-              <strong>Hybrid Search</strong>
-              <span>Combine a person photo with semantic search (e.g. photo + "laughing")</span>
+              <strong>Find a person in a moment</strong>
+              <span>Choose a face and describe the scene you want to find.</span>
             </div>
             <div class="mode-tabs" role="tablist" aria-label="Person source">
               <button type="button" class="mode-tab-mini active" id="multiModeUploadBtn" role="tab" aria-selected="true" aria-controls="multiUploadTargetSection">Upload person</button>
@@ -241,10 +248,10 @@
           </div>
           <div class="multi-search-grid">
             <div class="multi-target-column">
-              <label class="form-label">1. Photo (Person / Face)</label>
+              <label class="form-label">Person photo</label>
               <label id="multiUploadTargetSection" class="target-section multi-target-card">
                 <input type="file" id="multiFaceFileInput" accept="image/*">
-                <span id="multiUploadPrompt"><strong>Choose a clear portrait</strong><small>JPG, PNG, or WebP</small></span>
+                <span id="multiUploadPrompt"><strong>Choose a person photo</strong><small>JPG, PNG, or WebP</small></span>
                 <span id="multiUploadPreview" class="multi-preview" style="display:none">
                   <img id="multiUploadThumb" class="target-thumb" src="" alt="Selected person preview">
                   <span id="multiUploadFileName"></span>
@@ -252,14 +259,15 @@
                 </span>
               </label>
               <div id="multiLibraryTargetSection" class="target-section multi-target-card" style="display:none">
-                <span id="multiSelectedFaceDisplay">Select a photo in the library first</span>
+                <img id="multiSelectedFaceThumb" class="target-thumb" alt="Selected library photo" style="display:none">
+                <span class="multi-library-copy"><strong id="multiSelectedFaceDisplay">Select a photo in the library</strong><small id="multiSelectedFaceMeta">Click a gallery photo to use its primary face.</small></span>
               </div>
             </div>
             <div class="multi-criteria-column">
-              <label class="form-label" for="hybridSemanticQueryInput">2. Semantic Search</label>
-              <input type="text" id="hybridSemanticQueryInput" class="mac-input" placeholder="e.g. laughing, smiling, giving speech, holding award">
+              <label class="form-label" for="hybridSemanticQueryInput">Scene or action</label>
+              <input type="text" id="hybridSemanticQueryInput" class="mac-input" placeholder="e.g. laughing, giving a speech, holding an award">
               <p class="search-hint" style="margin: 4px 0 0; font-size: 11.5px; color: var(--muted);">
-                Add a photo and type "laughing" in semantic search to find all laughing photos of that person.
+                Example: a person photo + “laughing” finds moments with that person laughing.
               </p>
               <div class="multi-actions" style="margin-top: 14px;">
                 <button type="button" class="mac-btn primary" id="runHybridSearchBtn">Find photos</button>
