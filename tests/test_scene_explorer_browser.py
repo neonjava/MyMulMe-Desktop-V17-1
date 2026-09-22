@@ -249,6 +249,11 @@ def test_scene_explorer_viewports_and_interactions(browser_scene_server, driver)
     svg_box = svg.rect
     assert svg_box["width"] > 100, f"SVG width should be > 100, got {svg_box['width']}"
     assert svg_box["height"] > 100, f"SVG height should be > 100, got {svg_box['height']}"
+    image_box = driver.find_element(By.ID, "sceneImg").rect
+    canvas_box = driver.find_element(By.ID, "sceneCanvasContainer").rect
+    assert image_box["width"] >= canvas_box["width"] * 0.8 or image_box["height"] >= canvas_box["height"] * 0.8
+    for dimension in ("x", "y", "width", "height"):
+        assert abs(image_box[dimension] - svg_box[dimension]) <= 3, f"Face overlay is offset from the image ({dimension})"
 
     # Desktop Right Rail should be present and visible
     right_rail = driver.find_element(By.ID, "sceneResultsRail")

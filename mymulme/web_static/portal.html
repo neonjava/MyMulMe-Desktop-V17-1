@@ -21,6 +21,7 @@
           <button id="registerBtn" class="primary">Register your face</button>
           <button id="loginBtn" class="secondary">Sign in with face</button>
         </div>
+        <div id="portalStatus" class="notice error" role="alert" hidden></div>
         <button id="recoveryBtn" class="text-button" style="margin-top:18px">Face login not working? Recover access</button>
         <div class="trust-row"><span>Encrypted face template</span><span>Administrator approved</span><span>Photo-only gallery</span></div>
       </div>
@@ -75,6 +76,12 @@
 
   <dialog id="privacyDialog"><button class="dialog-close" onclick="this.closest('dialog').close()">×</button><h2>Privacy by design</h2><p>MyMulMe stores an encrypted numerical face template. Registration and login captures are processed temporarily and discarded. Your private gallery contains images only; it does not expose filenames, paths, tags, scores, or identities.</p><p>Face matching can make mistakes. Uncertain logins are denied and recovered through verified email with administrator review.</p></dialog>
   <dialog id="recoveryDialog"><button class="dialog-close" onclick="this.closest('dialog').close()">×</button><h2>Recover face access</h2><p>Enter your verified email. After a new live scan, an administrator must approve your replacement face template.</p><form id="recoveryForm"><input id="recoveryEmail" type="email" required placeholder="you@example.com" style="width:100%;padding:13px;border:1px solid #ddd;border-radius:10px;margin:8px 0 14px"><button class="primary wide">Send recovery link</button><div id="recoveryStatus" class="notice" hidden></div></form></dialog>
-  <div id="lightbox" class="lightbox" hidden><button id="closeLightbox">×</button><img alt="Your event photo"></div>
+  <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Photo viewer" hidden>
+    <button id="closeLightbox" aria-label="Close photo viewer">×</button>
+    <button id="previousPhoto" class="lightbox-arrow previous" aria-label="Previous photo">‹</button>
+    <img alt="Your event photo">
+    <button id="nextPhoto" class="lightbox-arrow next" aria-label="Next photo">›</button>
+    <p id="lightboxError" role="alert" hidden>Photo unavailable. Close the viewer and try again.</p>
+  </div>
   <script src="/static/portal.js" defer></script>
 </body></html>

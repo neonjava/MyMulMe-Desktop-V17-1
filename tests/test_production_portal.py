@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+from pathlib import Path
 
 import numpy as np
 from PIL import Image
@@ -80,6 +81,13 @@ def test_private_registration_approval_face_login_and_gallery(isolated_app, monk
     media = client.get(photos[0]["thumbnail"])
     assert media.status_code == 200
     assert media.headers["cache-control"] == "private, no-store"
+
+    # The external originals may be disconnected after login. Both gallery
+    # thumbnails and the photo viewer must still serve the cached copy.
+    for photo_id in photo_ids:
+        Path(db.photo(photo_id)["path"]).unlink()
+    assert client.get(photos[0]["thumbnail"]).status_code == 200
+    assert client.get(photos[0]["view"]).status_code == 200
 
 
 def test_portal_media_requires_approved_face_session(isolated_app):

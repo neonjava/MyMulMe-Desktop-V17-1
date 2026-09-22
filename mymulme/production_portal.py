@@ -436,7 +436,7 @@ def _admin(user: dict[str, Any] = Depends(_wb().require_admin)) -> dict[str, Any
     return user
 
 
-def _media_token(user_id: int, photo_id: int, kind: str, ttl: int = 180) -> str:
+def _media_token(user_id: int, photo_id: int, kind: str, ttl: int = 3600) -> str:
     payload = f"{user_id}:{photo_id}:{kind}:{int(time.time()) + ttl}"
     sig = hmac.new(_media_key(), payload.encode(), hashlib.sha256).hexdigest()
     return base64.urlsafe_b64encode(f"{payload}:{sig}".encode()).decode().rstrip("=")
@@ -470,13 +470,23 @@ async def protected_media(token: str, user: dict[str, Any] = Depends(_portal_use
     if photo_id not in set(_db().portal_photo_ids(int(user["id"]), limit=5000)):
         raise HTTPException(403, "This photo is not in your gallery.")
     row = _db().photo(photo_id)
-    if not row or not Path(row["path"]).exists():
+    if not row:
         raise HTTPException(404, "Photo unavailable.")
     path = Path(row["path"])
     if kind == "thumb":
-        thumb = _wb().make_thumbnail_file(str(path), photo_id)
-        if thumb:
-            path = thumb
+        cached = _wb().THUMB_DIR / f"{photo_id}.jpg"
+        if cached.is_file():
+            path = cached
+        elif path.is_file():
+            thumb = _wb().make_thumbnail_file(str(path), photo_id)
+            if thumb:
+                path = thumb
+    elif not path.is_file():
+        cached = _wb().THUMB_DIR / f"{photo_id}.jpg"
+        if cached.is_file():
+            path = cached
+    if not path.is_file():
+        raise HTTPException(404, "Photo unavailable.")
     return FileResponse(path, headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 

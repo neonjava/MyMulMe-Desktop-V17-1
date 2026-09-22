@@ -157,8 +157,8 @@ class SearchEngine:
         k: int = 50,
         weights: dict = None
     ):
-        w_sem = weights.get("semantic", 0.5) if weights else 0.5
-        w_face = weights.get("face", 0.5) if weights else 0.5
+        w_sem = weights.get("semantic", 0.85) if weights else 0.85
+        w_face = weights.get("face", 0.15) if weights else 0.15
         w_expr = weights.get("expression", 0.2) if weights else 0.2
         w_color = weights.get("color", 0.2) if weights else 0.2
 
@@ -173,11 +173,14 @@ class SearchEngine:
                 sem_map = dict(zip(ids, sem_scores.tolist()))
 
         if face_vec is not None:
-            cand_k = max(k * 5, 300)
+            # When query_vec is also provided, search a wide pool of candidates of that person
+            cand_k = max(k * 20, 2000) if query_vec is not None else max(k * 5, 300)
             face_matches = self.face_search(face_vec, k=cand_k)
-            face_matches = [(pid, fs) for pid, fs in face_matches if fs >= 0.45]
+            matched_candidates = [(pid, fs) for pid, fs in face_matches if fs >= 0.42]
+            if len(matched_candidates) < 10:
+                matched_candidates = [(pid, fs) for pid, fs in face_matches[:100] if fs >= 0.35]
             
-            for pid, identity_score in face_matches:
+            for pid, identity_score in matched_candidates:
                 row = self.db.photo(pid)
                 if not row: continue
                 
@@ -223,11 +226,21 @@ class SearchEngine:
                         orig_height=height
                     )
                 
-                ss = max(0.0, float(sem_map.get(pid, 0.0))) if query_vec is not None else 0.0
+                ss = float(sem_map.get(pid, 0.0)) if query_vec is not None else 0.0
                 norm_fs = max(0.0, float(identity_score))
                 
-                final_score = (w_face * norm_fs) + (w_sem * ss) + (w_expr * expr_score) + (w_color * color_score)
-                final_score += 0.1 * visibility_score
+                if query_vec is not None:
+                    # Hybrid search: Scale semantic similarity (~0.05..0.23) to 0.0..1.0
+                    norm_sem = max(0.0, min(1.0, (ss - 0.05) / 0.18))
+                    norm_face_conf = max(0.0, min(1.0, (norm_fs - 0.40) / 0.50))
+                    total_w = (w_sem + w_face) or 1.0
+                    final_score = (w_sem / total_w) * norm_sem + (w_face / total_w) * norm_face_conf
+                    if expr_score:
+                        final_score += w_expr * expr_score
+                    if color_score:
+                        final_score += w_color * color_score
+                else:
+                    final_score = norm_fs + (w_expr * expr_score) + (w_color * color_score) + (0.05 * visibility_score)
                 
                 out.append({
                     "photo_id": pid,
@@ -242,10 +255,11 @@ class SearchEngine:
         else:
             if query_vec is not None:
                 for pid, ss in sem_map.items():
-                    if ss > 0.15:
+                    norm_sem = max(0.0, min(1.0, (ss - 0.05) / 0.18))
+                    if ss > 0.10:
                         out.append({
                             "photo_id": pid,
-                            "final_score": ss,
+                            "final_score": norm_sem,
                             "semantic_score": ss
                         })
                         

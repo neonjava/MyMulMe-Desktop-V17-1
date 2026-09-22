@@ -309,6 +309,8 @@
     const u = state.currentUser;
     const indexingNav = document.querySelector('[data-view="indexing"]');
     const diagnosticsNav = document.querySelector('[data-view="diagnostics"]');
+    const approvalsLink = document.getElementById('userApprovalsLink');
+    if (approvalsLink) approvalsLink.style.display = u && u.role === 'admin' ? 'inline-flex' : 'none';
 
     if (u) {
       elements.userProfileName.textContent = u.full_name || u.username;
@@ -1364,6 +1366,31 @@
   }
 
   // --- Slideshow & Photo Viewer Controller ---
+  function fitSlideshowImage() {
+    if (!elements.slideshowImg || !elements.slideshowImg.naturalWidth) return;
+    const stage = document.querySelector('.slideshow-stage');
+    if (!stage) return;
+    const padX = window.innerWidth <= 800 ? 90 : 200;
+    const padY = window.innerHeight <= 600 ? 30 : 60;
+    const availW = Math.max(100, stage.clientWidth - padX);
+    const availH = Math.max(100, stage.clientHeight - padY);
+    const nw = elements.slideshowImg.naturalWidth;
+    const nh = elements.slideshowImg.naturalHeight;
+    const ratio = nw / nh;
+    let targetW = availW;
+    let targetH = targetW / ratio;
+    if (targetH > availH) {
+      targetH = availH;
+      targetW = targetH * ratio;
+    }
+    elements.slideshowImg.style.width = `${Math.round(targetW)}px`;
+    elements.slideshowImg.style.height = `${Math.round(targetH)}px`;
+  }
+
+  window.addEventListener('resize', () => {
+    if (state.slideshow.active) fitSlideshowImage();
+  });
+
   function openSlideshow(startIndex = 0) {
     if (!state.currentItems || !state.currentItems.length) {
       return;
@@ -1403,10 +1430,16 @@
       if (elements.slideshowScoreBadge) elements.slideshowScoreBadge.style.display =  'none';
     }
 
+    elements.slideshowImg.onload = () => {
+      fitSlideshowImage();
+    };
     elements.slideshowImg.src = `/api/photos/${item.id}/file`;
     elements.slideshowImg.onerror = () => {
       elements.slideshowImg.src = item.thumb_url || `/api/photos/${item.id}/thumbnail`;
     };
+    if (elements.slideshowImg.complete && elements.slideshowImg.naturalWidth) {
+      fitSlideshowImage();
+    }
 
     // Update active thumbnail in filmstrip
     document.querySelectorAll('.filmstrip-thumb-wrap').forEach((el, idx) => {
@@ -1591,8 +1624,9 @@
     const img = elements.sceneImg;
     const container = elements.sceneCanvasContainer;
 
-    const naturalW = img.naturalWidth || 1;
-    const naturalH = img.naturalHeight || 1;
+    if (!img.naturalWidth || !img.naturalHeight) return;
+    const naturalW = img.naturalWidth;
+    const naturalH = img.naturalHeight;
     const containerW = container.clientWidth;
     const containerH = container.clientHeight;
 
@@ -1614,6 +1648,10 @@
       offsetY = (containerH - renderedH) / 2;
     }
 
+    // Give the image the same fitted dimensions used by the overlay. A
+    // max-width alone leaves cached thumbnails at their small natural size.
+    img.style.width = `${renderedW}px`;
+    img.style.height = `${renderedH}px`;
     elements.sceneSvgOverlay.style.position = 'absolute';
     elements.sceneSvgOverlay.style.left = `${Math.round(offsetX)}px`;
     elements.sceneSvgOverlay.style.top = `${Math.round(offsetY)}px`;
@@ -1671,11 +1709,14 @@
     setHUDStatusText('LOADING ASSETS...');
 
     if (elements.sceneImg) {
+      elements.sceneImg.style.width = '';
+      elements.sceneImg.style.height = '';
       elements.sceneImg.onload = () => {
         alignSceneSvgOverlay();
       };
       elements.sceneImg.onerror = () => {
-        elements.sceneImg.src = `/api/photos/${photoId}/thumbnail`;
+        const fallback = `/api/photos/${photoId}/thumbnail`;
+        if (!elements.sceneImg.src.endsWith(fallback)) elements.sceneImg.src = fallback;
       };
       elements.sceneImg.src = `/api/photos/${photoId}/file`;
     }
@@ -2740,9 +2781,10 @@
     } else if (viewName === 'multi') {
       if (elements.searchControlsPanel) elements.searchControlsPanel.style.display =  'block';
       if (elements.multiSearchForm) elements.multiSearchForm.style.display =  'block';
-      elements.viewTitle.textContent = 'Multi Search';
-      elements.viewSubtitle.textContent = 'Person + scene + expression + color';
-      if (elements.hybridQueryInput) elements.multiObjectActionInput.focus();
+      elements.viewTitle.textContent = 'Hybrid Search';
+      elements.viewSubtitle.textContent = 'Photo + Semantic face search';
+      const semInput = document.getElementById('hybridSemanticQueryInput');
+      if (semInput) semInput.focus();
     } else if (viewName === 'indexing') {
       if (elements.galleryView) elements.galleryView.style.display =  'none';
       if (elements.indexingPanel) elements.indexingPanel.style.display =  'block';
@@ -2795,10 +2837,11 @@
   document.addEventListener('DOMContentLoaded', init);
 })();
 
-// Multi Search Logic
+// Hybrid Search Logic (Photo + Semantic Search)
 document.addEventListener("DOMContentLoaded", () => {
     const multiSearchForm = document.getElementById("multiSearchForm");
-    if(!multiSearchForm) return;
+    if (!multiSearchForm) return;
+
     const multiModeUploadBtn = document.getElementById("multiModeUploadBtn");
     const multiModeLibraryBtn = document.getElementById("multiModeLibraryBtn");
     const multiUploadTargetSection = document.getElementById("multiUploadTargetSection");
@@ -2808,101 +2851,170 @@ document.addEventListener("DOMContentLoaded", () => {
     const multiUploadThumb = document.getElementById("multiUploadThumb");
     const multiUploadFileName = document.getElementById("multiUploadFileName");
     const clearMultiUploadBtn = document.getElementById("clearMultiUploadBtn");
-    const runMultiSearchBtn = document.getElementById("runMultiSearchBtn");
-    const cancelMultiSearchBtn = document.getElementById("cancelMultiSearchBtn");
+    const hybridSemanticQueryInput = document.getElementById("hybridSemanticQueryInput");
+    const runHybridSearchBtn = document.getElementById("runHybridSearchBtn");
+    const cancelHybridSearchBtn = document.getElementById("cancelHybridSearchBtn");
     let activeSearchController = null;
 
-    multiModeUploadBtn.addEventListener('click', () => {
-        multiModeUploadBtn.classList.add('active');
-        multiModeLibraryBtn.classList.remove('active');
-        multiUploadTargetSection.style.display = 'block';
-        multiLibraryTargetSection.style.display = 'none';
-    });
+    // Toggle between Upload person and Use selected photo
+    if (multiModeUploadBtn && multiModeLibraryBtn) {
+        multiModeUploadBtn.addEventListener('click', () => {
+            multiModeUploadBtn.classList.add('active');
+            multiModeLibraryBtn.classList.remove('active');
+            multiModeUploadBtn.setAttribute('aria-selected', 'true');
+            multiModeLibraryBtn.setAttribute('aria-selected', 'false');
+            if (multiUploadTargetSection) multiUploadTargetSection.style.display = 'block';
+            if (multiLibraryTargetSection) multiLibraryTargetSection.style.display = 'none';
+        });
 
-    multiModeLibraryBtn.addEventListener('click', () => {
-        multiModeLibraryBtn.classList.add('active');
-        multiModeUploadBtn.classList.remove('active');
-        multiLibraryTargetSection.style.display = 'block';
-        multiUploadTargetSection.style.display = 'none';
-        const selected = window.mymulmeSelectedPhotoId;
-        document.getElementById('multiSelectedFaceDisplay').textContent = selected
-          ? `Using selected photo #${selected}`
-          : 'Select a photo in the library first';
-    });
+        multiModeLibraryBtn.addEventListener('click', () => {
+            multiModeLibraryBtn.classList.add('active');
+            multiModeUploadBtn.classList.remove('active');
+            multiModeLibraryBtn.setAttribute('aria-selected', 'true');
+            multiModeUploadBtn.setAttribute('aria-selected', 'false');
+            if (multiLibraryTargetSection) multiLibraryTargetSection.style.display = 'block';
+            if (multiUploadTargetSection) multiUploadTargetSection.style.display = 'none';
+            const selected = window.mymulmeSelectedPhotoId;
+            const display = document.getElementById('multiSelectedFaceDisplay');
+            if (display) {
+                display.textContent = selected
+                    ? `Using selected photo #${selected}`
+                    : 'Select a photo in the library first';
+            }
+        });
+    }
 
-    multiFaceFileInput.addEventListener('change', (e) => {
-        if (e.target.files && e.target.files[0]) {
-            const f = e.target.files[0];
-            multiUploadFileName.textContent = f.name;
-            multiUploadThumb.src = URL.createObjectURL(f);
-            multiUploadPreview.style.display = 'flex';
-            document.getElementById('multiUploadPrompt').style.display = 'none';
-        }
-    });
+    // Handle file selection
+    if (multiFaceFileInput) {
+        multiFaceFileInput.addEventListener('change', (e) => {
+            if (e.target.files && e.target.files[0]) {
+                const f = e.target.files[0];
+                if (multiUploadFileName) multiUploadFileName.textContent = f.name;
+                if (multiUploadThumb) multiUploadThumb.src = URL.createObjectURL(f);
+                if (multiUploadPreview) multiUploadPreview.style.display = 'flex';
+                const promptEl = document.getElementById('multiUploadPrompt');
+                if (promptEl) promptEl.style.display = 'none';
+            }
+        });
+    }
 
-    clearMultiUploadBtn.addEventListener('click', () => {
-        multiFaceFileInput.value = '';
-        multiUploadPreview.style.display = 'none';
-        document.getElementById('multiUploadPrompt').style.display = 'block';
-        multiUploadThumb.src = '';
-    });
+    // Clear uploaded face
+    if (clearMultiUploadBtn) {
+        clearMultiUploadBtn.addEventListener('click', () => {
+            if (multiFaceFileInput) multiFaceFileInput.value = '';
+            if (multiUploadPreview) multiUploadPreview.style.display = 'none';
+            const promptEl = document.getElementById('multiUploadPrompt');
+            if (promptEl) promptEl.style.display = 'block';
+            if (multiUploadThumb) multiUploadThumb.src = '';
+        });
+    }
 
-    runMultiSearchBtn.addEventListener('click', async () => {
-        const formData = new FormData();
-        const objInput = document.getElementById("multiObjectActionInput").value;
-        const expr = document.getElementById("multiExpressionSelect").value;
-        const color = document.getElementById("multiColorSelect").value;
-        const weight = document.getElementById("multiWeightSelect").value;
-        
-        if (objInput) formData.append("query", objInput);
-        if (expr) formData.append("expression", expr);
-        if (color) formData.append("color", color);
-        if (weight) formData.append("weights", weight);
-        
-        if (multiModeUploadBtn.classList.contains('active') && multiFaceFileInput.files[0]) {
-            formData.append("face_upload", multiFaceFileInput.files[0]);
-        }
-        if (multiModeLibraryBtn.classList.contains('active')) {
-            if (!window.mymulmeSelectedPhotoId) {
-                document.getElementById('multiSelectedFaceDisplay').textContent = 'Select a photo in the library first';
+    // Run Hybrid Search
+    if (runHybridSearchBtn) {
+        runHybridSearchBtn.addEventListener('click', async () => {
+            const formData = new FormData();
+            const query = hybridSemanticQueryInput ? hybridSemanticQueryInput.value.trim() : '';
+            let hasFace = false;
+
+            if (multiModeUploadBtn && multiModeUploadBtn.classList.contains('active') && multiFaceFileInput && multiFaceFileInput.files[0]) {
+                formData.append("face_upload", multiFaceFileInput.files[0]);
+                hasFace = true;
+            } else if (multiModeLibraryBtn && multiModeLibraryBtn.classList.contains('active') && window.mymulmeSelectedPhotoId) {
+                formData.append('face_photo_id', String(window.mymulmeSelectedPhotoId));
+                hasFace = true;
+            }
+
+            if (query) {
+                formData.append("query", query);
+            }
+            // Hybrid face searches should not silently stop at the small
+            // default page size; the gallery can paginate the returned set.
+            formData.append("k", "1000");
+
+            if (!hasFace && !query) {
+                if (hybridSemanticQueryInput) hybridSemanticQueryInput.focus();
                 return;
             }
-            formData.append('face_photo_id', String(window.mymulmeSelectedPhotoId));
-        }
-        
-        try {
-            activeSearchController?.abort();
-            activeSearchController = new AbortController();
-            runMultiSearchBtn.disabled = true;
-            runMultiSearchBtn.textContent = 'Searching…';
-            const resp = await fetch('/api/search/multi', {
-                method: 'POST',
-                body: formData,
-                signal: activeSearchController.signal
-            });
-            if (!resp.ok) {
-                const message = await resp.text();
-                throw new Error(message || `Search failed (${resp.status})`);
-            }
-            const data = await resp.json();
-            window.renderPhotos(data.results, "Multi Search Results");
-            document.getElementById("searchInfoBar").style.display = "flex";
-            
-        } catch (e) {
-            if (e.name !== 'AbortError') console.error(e);
-        } finally {
-            runMultiSearchBtn.disabled = false;
-            runMultiSearchBtn.textContent = 'Find photos';
-            activeSearchController = null;
-        }
-    });
 
-    cancelMultiSearchBtn.addEventListener('click', () => {
-        activeSearchController?.abort();
-        document.getElementById('multiObjectActionInput').value = '';
-        document.getElementById('multiExpressionSelect').value = '';
-        document.getElementById('multiColorSelect').value = '';
-    });
+            try {
+                activeSearchController?.abort();
+                activeSearchController = new AbortController();
+                runHybridSearchBtn.disabled = true;
+                runHybridSearchBtn.textContent = 'Searching…';
+
+                const resp = await fetch('/api/search/multi', {
+                    method: 'POST',
+                    body: formData,
+                    signal: activeSearchController.signal
+                });
+
+                if (!resp.ok) {
+                    const message = await resp.text();
+                    throw new Error(message || `Search failed (${resp.status})`);
+                }
+
+                const data = await resp.json();
+                if (!data || !Array.isArray(data.results)) {
+                    throw new Error('The search service returned an invalid result. Please try again.');
+                }
+                let label = "Hybrid Search Results";
+                if (hasFace && query) {
+                    label = `Hybrid Search: Face + "${query}"`;
+                } else if (query) {
+                    label = `Semantic Search: "${query}"`;
+                } else if (hasFace) {
+                    label = "Face Search Results";
+                }
+
+                window.renderPhotos(data.results, label);
+
+                const infoBar = document.getElementById("searchInfoBar");
+                const infoText = document.getElementById("searchInfoText");
+                if (infoBar) infoBar.style.display = "flex";
+                if (infoText) {
+                    if (hasFace && query) {
+                        infoText.textContent = `Found ${data.results.length} photos of person matching "${query}"`;
+                    } else if (query) {
+                        infoText.textContent = `Found ${data.results.length} photos matching concept "${query}"`;
+                    } else {
+                        infoText.textContent = `Found ${data.results.length} photos of person`;
+                    }
+                }
+
+            } catch (e) {
+                if (e.name !== 'AbortError') {
+                    console.error('Hybrid search error:', e);
+                    const message = e instanceof Error ? e.message : 'Hybrid search failed.';
+                    if (typeof showEmptyState === 'function') {
+                        showEmptyState('Hybrid Search Error', message);
+                    }
+                }
+            } finally {
+                runHybridSearchBtn.disabled = false;
+                runHybridSearchBtn.textContent = 'Find photos';
+                activeSearchController = null;
+            }
+        });
+    }
+
+    // Cancel / Reset Hybrid Search
+    if (cancelHybridSearchBtn) {
+        cancelHybridSearchBtn.addEventListener('click', () => {
+            activeSearchController?.abort();
+            if (hybridSemanticQueryInput) hybridSemanticQueryInput.value = '';
+            if (clearMultiUploadBtn) clearMultiUploadBtn.click();
+        });
+    }
+
+    // Enter key triggers search
+    if (hybridSemanticQueryInput) {
+        hybridSemanticQueryInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                if (runHybridSearchBtn) runHybridSearchBtn.click();
+            }
+        });
+    }
 });
 
 document.addEventListener('DOMContentLoaded', () => {

@@ -1544,7 +1544,7 @@ body.macos-theme {
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  padding: 20px 80px;
+  padding: 32px 100px;
 }
 
 .slideshow-img-container {
@@ -1557,13 +1557,14 @@ body.macos-theme {
 }
 
 .slideshow-img {
-  max-width: calc(100vw - 160px);
-  max-height: calc(100vh - 175px);
+  max-width: calc(100vw - 240px);
+  max-height: calc(100vh - 240px);
   width: auto;
   height: auto;
   object-fit: contain;
-  border-radius: 8px;
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.6);
+  border-radius: 10px;
+  border: 3px solid rgba(255, 255, 255, 0.10);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255,255,255,0.06);
   transition: opacity 0.2s ease, transform 0.2s ease;
 }
 
@@ -1873,7 +1874,7 @@ body.macos-theme {
   }
 
   .slideshow-stage {
-    padding: 10px 48px;
+    padding: 20px 60px;
   }
 
   .slideshow-arrow {
@@ -2300,7 +2301,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   .view-title { font-size:16px; }
   .toolbar-right #toolbarSlideshowBtn { display:none; }
   .pagination-bar .page-indicator { font-size:11px; }
-  .search-controls-panel { padding:11px 12px; max-height:48vh; overflow:auto; }
+  .search-controls-panel { padding:11px 12px; max-height:min(62vh, 560px); overflow:auto; }
   .multi-search-heading { display:grid; }
   .multi-search-heading .mode-tabs { width:100%; }
   .mode-tab-mini { flex:1; }
@@ -2316,7 +2317,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   .panel-card { border-radius:13px; }
   .slideshow-top-bar { height:auto; min-height:58px; padding:8px 10px; gap:8px; }
   .slideshow-controls { gap:5px; }
-  .slideshow-stage { padding:8px 42px; }
+  .slideshow-stage { padding:16px 50px; }
 }
 
 @media (max-width: 430px) {
@@ -3379,3 +3380,19 @@ body.macos-theme {
 }
 .content-toolbar { background: rgba(255, 255, 255, 0.82); }
 .view-title { letter-spacing: -0.03em; color: #162033; }
+
+/* Shared gallery color system: match the private portal's blue/violet palette. */
+body.macos-theme {
+  --blue: #3563ef;
+  --blue-strong: #2d52d5;
+  --blue-soft: #edf2ff;
+  --line: #e3e8f2;
+}
+.mac-sidebar { background: linear-gradient(165deg, #fbfcff, #f5f7fd); }
+.search-controls-panel { background: #fbfcff; }
+.mode-tabs { background: #eaf0fb; }
+.multi-target-card { border-color: #b9c8e5; }
+.multi-target-card:hover, .multi-target-card:focus-within { border-color: #3563ef; background: #f2f5ff; }
+.search-info-bar { background: #edf2ff; border-color: #cbd8ff; }
+.photo-card:hover { border-color: #abbdf5; box-shadow: 0 12px 28px rgba(53, 99, 239, .14); }
+.photo-card.selected { border-color: #3563ef; box-shadow: 0 0 0 3px rgba(53, 99, 239, .18); }

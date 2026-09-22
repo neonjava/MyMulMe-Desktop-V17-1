@@ -222,9 +222,9 @@ def test_indexing_to_photos_navigation_and_search_slideshow(isolated_web_server)
         nav = driver.find_element(By.CSS_SELECTOR, '.nav-item[data-view="multi"]')
         driver.execute_script("arguments[0].click();", nav)
         time.sleep(0.3)
-        query_input = driver.find_element(By.ID, "multiObjectActionInput")
+        query_input = driver.find_element(By.ID, "hybridSemanticQueryInput")
         query_input.send_keys("test")
-        btn = driver.find_element(By.ID, "runMultiSearchBtn")
+        btn = driver.find_element(By.ID, "runHybridSearchBtn")
         driver.execute_script("arguments[0].click();", btn)
 
         # Wait for model inference and search results (up to 25s for first Jina load)
@@ -313,11 +313,11 @@ def test_multi_search_upload_targeted_photo(isolated_web_server):
         assert "photo_0.jpg" in file_name_el.text
 
         # 7. Enter semantic text query
-        query_input = driver.find_element(By.ID, "multiObjectActionInput")
+        query_input = driver.find_element(By.ID, "hybridSemanticQueryInput")
         query_input.send_keys("outdoors portrait")
 
         # 8. Execute hybrid search
-        btn = driver.find_element(By.ID, "runMultiSearchBtn")
+        btn = driver.find_element(By.ID, "runHybridSearchBtn")
         driver.execute_script("arguments[0].click();", btn)
 
         # 9. Verify results and slideshow button
@@ -385,7 +385,7 @@ def test_multi_search_and_responsive_widths(isolated_web_server):
                 driver.find_element(By.ID, "sidebarBackdrop").click()
                 wait.until(lambda d: "sidebar-open" not in d.find_element(By.CLASS_NAME, "mac-workspace").get_attribute("class"))
 
-                # Switch to Multi Search
+                # Switch to Hybrid Search
         driver.get(url)
         time.sleep(0.5)
         
@@ -393,11 +393,11 @@ def test_multi_search_and_responsive_widths(isolated_web_server):
         driver.execute_script("arguments[0].click();", nav)
         time.sleep(0.5)
         
-        # Check for free-text object/action field (the ID is multiObjectActionInput)
-        driver.find_element(By.ID, "multiObjectActionInput").send_keys("test")
+        # Check for the semantic query field
+        driver.find_element(By.ID, "hybridSemanticQueryInput").send_keys("test")
         
         # Run
-        btn = driver.find_element(By.ID, "runMultiSearchBtn")
+        btn = driver.find_element(By.ID, "runHybridSearchBtn")
         driver.execute_script("arguments[0].click();", btn)
         time.sleep(1)
         

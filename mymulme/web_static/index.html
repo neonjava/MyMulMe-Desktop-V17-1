@@ -35,7 +35,7 @@
     </div>
 
     <div class="header-right">
-      <a href="/admin/identities" class="mac-btn sm secondary" style="text-decoration:none">User approvals</a>
+      <a href="/admin/identities" id="userApprovalsLink" class="mac-btn sm secondary" style="text-decoration:none;display:none">User approvals</a>
       <div id="driveStatusPill" class="status-pill drive-pill" title="Checking drive mount status...">
         <span class="status-dot"></span>
         <span class="status-text">Drive</span>
@@ -116,7 +116,7 @@
           </li>
           <li class="nav-item" data-view="multi">
             <svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><circle cx="19" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><path d="M10.4 10.4 6.4 17.6M13.6 13.6l4-7.2"/></svg>
-            <span>Multi Search</span>
+            <span>Hybrid Search</span>
           </li>
         </ul>
       </div>
@@ -226,19 +226,22 @@
           </div>
         </div>
 
-        <!-- Multi-criteria Search Form -->
+        <!-- Hybrid Search Form (Photo + Semantic) -->
         
         <div id="multiSearchForm" class="search-form multi-search-form" style="display:none">
           <div class="multi-search-heading">
-            <div><strong>Find a specific moment</strong><span>Combine a person with a scene, expression, or color.</span></div>
+            <div>
+              <strong>Hybrid Search</strong>
+              <span>Combine a person photo with semantic search (e.g. photo + "laughing")</span>
+            </div>
             <div class="mode-tabs" role="tablist" aria-label="Person source">
-              <button type="button" class="mode-tab-mini active" id="multiModeUploadBtn">Upload person</button>
-              <button type="button" class="mode-tab-mini" id="multiModeLibraryBtn">Use selected photo</button>
+              <button type="button" class="mode-tab-mini active" id="multiModeUploadBtn" role="tab" aria-selected="true" aria-controls="multiUploadTargetSection">Upload person</button>
+              <button type="button" class="mode-tab-mini" id="multiModeLibraryBtn" role="tab" aria-selected="false" aria-controls="multiLibraryTargetSection">Use selected photo</button>
             </div>
           </div>
           <div class="multi-search-grid">
             <div class="multi-target-column">
-              <label class="form-label">Person (optional)</label>
+              <label class="form-label">1. Photo (Person / Face)</label>
               <label id="multiUploadTargetSection" class="target-section multi-target-card">
                 <input type="file" id="multiFaceFileInput" accept="image/*">
                 <span id="multiUploadPrompt"><strong>Choose a clear portrait</strong><small>JPG, PNG, or WebP</small></span>
@@ -253,46 +256,14 @@
               </div>
             </div>
             <div class="multi-criteria-column">
-              <label class="form-label" for="multiObjectActionInput">Scene, object, or action</label>
-              <input type="text" id="multiObjectActionInput" class="mac-input" placeholder="e.g. holding a glass at the conference">
-              <div class="criteria-row">
-                <label><span>Expression</span><select id="multiExpressionSelect" class="mac-select">
-                  <option value="">Any Expression</option>
-                  <option value="happy">Happy</option>
-                  <option value="sad">Sad</option>
-                  <option value="surprise">Surprised</option>
-                  <option value="fear">Fear</option>
-                  <option value="disgust">Disgust</option>
-                  <option value="angry">Angry</option>
-                  <option value="neutral">Neutral</option>
-                </select></label>
-                <label><span>Color</span><select id="multiColorSelect" class="mac-select">
-                  <option value="">Any Color</option>
-                  <option value="red">Red</option>
-                  <option value="blue">Blue</option>
-                  <option value="green">Green</option>
-                  <option value="yellow">Yellow</option>
-                  <option value="black">Black</option>
-                  <option value="white">White</option>
-                  <option value="gray">Gray</option>
-                  <option value="orange">Orange</option>
-                  <option value="purple">Purple</option>
-                  <option value="pink">Pink</option>
-                  <option value="brown">Brown</option>
-                </select></label>
-              </div>
-              <details class="advanced-search-options">
-                <summary>Advanced ranking</summary>
-                <label class="form-label" for="multiWeightSelect">Ranking priority</label>
-                <select id="multiWeightSelect" class="mac-select">
-                  <option value='{"semantic":0.5,"face":0.5,"expression":0.2,"color":0.2}'>Balanced</option>
-                  <option value='{"semantic":0.2,"face":0.8,"expression":0.2,"color":0.2}'>Face Focus</option>
-                  <option value='{"semantic":0.8,"face":0.2,"expression":0.2,"color":0.2}'>Context Focus</option>
-                </select>
-              </details>
-              <div class="multi-actions">
-                <button type="button" class="mac-btn primary" id="runMultiSearchBtn">Find photos</button>
-                <button type="button" class="mac-btn secondary" id="cancelMultiSearchBtn">Cancel</button>
+              <label class="form-label" for="hybridSemanticQueryInput">2. Semantic Search</label>
+              <input type="text" id="hybridSemanticQueryInput" class="mac-input" placeholder="e.g. laughing, smiling, giving speech, holding award">
+              <p class="search-hint" style="margin: 4px 0 0; font-size: 11.5px; color: var(--muted);">
+                Add a photo and type "laughing" in semantic search to find all laughing photos of that person.
+              </p>
+              <div class="multi-actions" style="margin-top: 14px;">
+                <button type="button" class="mac-btn primary" id="runHybridSearchBtn">Find photos</button>
+                <button type="button" class="mac-btn secondary" id="cancelHybridSearchBtn">Cancel</button>
               </div>
             </div>
           </div>
