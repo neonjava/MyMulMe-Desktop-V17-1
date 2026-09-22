@@ -961,14 +961,27 @@ class DB:
                 [(user_id, int(photo_id), float(score), now) for photo_id, score in matches],
             )
 
-    def portal_photo_ids(self, user_id: int, limit: int = 500) -> List[int]:
+    def portal_photo_ids(self, user_id: int, limit: int = 500, offset: int = 0) -> List[int]:
         with self._lock:
             rows = self.conn.execute(
                 """SELECT photo_id FROM user_photo_matches WHERE user_id=?
-                   ORDER BY rank_score DESC LIMIT ?""",
-                (user_id, limit),
+                   ORDER BY rank_score DESC, photo_id ASC LIMIT ? OFFSET ?""",
+                (user_id, limit, offset),
             ).fetchall()
             return [int(row["photo_id"]) for row in rows]
+
+    def portal_photo_count(self, user_id: int) -> int:
+        with self._lock:
+            return int(self.conn.execute(
+                "SELECT COUNT(*) FROM user_photo_matches WHERE user_id=?", (user_id,)
+            ).fetchone()[0])
+
+    def portal_has_photo(self, user_id: int, photo_id: int) -> bool:
+        with self._lock:
+            return self.conn.execute(
+                "SELECT 1 FROM user_photo_matches WHERE user_id=? AND photo_id=?",
+                (user_id, photo_id),
+            ).fetchone() is not None
 
     def audit_security(self, event_type: str, outcome: str, actor_user_id: Optional[int] = None,
                        subject_user_id: Optional[int] = None, detail: str = "") -> None:
