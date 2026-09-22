@@ -1,0 +1,144 @@
+"""Administrator-only, uncapped person retrieval with explicit face evidence."""
+from __future__ import annotations
+
+import asyncio
+import numpy as np
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+
+
+class PeopleSearchRequest(BaseModel):
+    face_ids: list[int] = Field(default_factory=list, max_length=8)
+    person_ids: list[int] = Field(default_factory=list, max_length=8)
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=60, ge=1, le=200)
+    query: str = Field(default="", max_length=1000)
+
+
+class PersonCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    face_id: int = Field(gt=0)
+
+
+class FaceCorrection(BaseModel):
+    face_id: int = Field(gt=0)
+    accepted: bool
+
+
+def ensure_people_schema(db):
+    """Additive runtime initialization; never runs just by importing this module."""
+    with db._lock:
+        db.conn.executescript("""
+        CREATE TABLE IF NOT EXISTS search_people (
+            id INTEGER PRIMARY KEY, name TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS search_person_faces (
+            person_id INTEGER NOT NULL REFERENCES search_people(id) ON DELETE CASCADE,
+            face_id INTEGER NOT NULL, photo_id INTEGER NOT NULL,
+            bbox TEXT, embedding BLOB NOT NULL, dim INTEGER NOT NULL,
+            accepted INTEGER NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(person_id, face_id)
+        );
+        """)
+
+
+def save_correction(db, person_id, face_id, accepted):
+    ensure_people_schema(db)
+    with db._lock:
+        if not db.conn.execute("SELECT id FROM search_people WHERE id=?", (person_id,)).fetchone():
+            raise HTTPException(404, "Person not found")
+        row = db.conn.execute("SELECT * FROM faces WHERE id=?", (face_id,)).fetchone()
+        if row is None:
+            raise HTTPException(404, "Face no longer exists; select it again")
+        db.conn.execute("""INSERT INTO search_person_faces
+            (person_id,face_id,photo_id,bbox,embedding,dim,accepted) VALUES (?,?,?,?,?,?,?)
+            ON CONFLICT(person_id,face_id) DO UPDATE SET accepted=excluded.accepted,
+            updated_at=CURRENT_TIMESTAMP""", (person_id, face_id, row["photo_id"], row["bbox"],
+                row["embedding"], row["dim"], int(accepted)))
+
+
+def create_people_router():
+    from . import web_backend as wb
+    router = APIRouter(prefix="/api/people", dependencies=[Depends(wb.require_admin)])
+
+    @router.get("")
+    def list_people():
+        db = wb.get_db()
+        ensure_people_schema(db)
+        with db._lock:
+            return {"people": [dict(r) for r in db.conn.execute("""SELECT p.*,
+                (SELECT COUNT(*) FROM search_person_faces r LEFT JOIN faces f ON f.id=r.face_id
+                 WHERE r.person_id=p.id AND f.id IS NULL) AS stale_corrections
+                FROM search_people p ORDER BY name,id""")]}
+
+    @router.post("")
+    def create_person(request: PersonCreate):
+        db = wb.get_db()
+        ensure_people_schema(db)
+        if not request.name.strip():
+            raise HTTPException(422, "A name is required")
+        with db._lock:
+            if not db.conn.execute("SELECT id FROM faces WHERE id=?", (request.face_id,)).fetchone():
+                raise HTTPException(404, "Face not found")
+            person_id = db.conn.execute("INSERT INTO search_people(name) VALUES (?)", (request.name.strip(),)).lastrowid
+            save_correction(db, person_id, request.face_id, True)
+        return {"id": person_id, "name": request.name.strip()}
+
+    @router.post("/{person_id}/corrections")
+    def correct_person(person_id: int, request: FaceCorrection):
+        save_correction(wb.get_db(), person_id, request.face_id, request.accepted)
+        return {"saved": True}
+
+    @router.post("/search")
+    async def search_people(request: PeopleSearchRequest):
+        if (not 1 <= len(request.face_ids) + len(request.person_ids) <= 8
+                or len(set(request.face_ids)) != len(request.face_ids)
+                or len(set(request.person_ids)) != len(request.person_ids)
+                or any(i <= 0 for i in request.face_ids + request.person_ids)):
+            raise HTTPException(422, "Select distinct positive face IDs")
+
+        def run():
+            db = wb.get_db()
+            references = []
+            decisions = []
+            ensure_people_schema(db)
+            with db._lock:
+                for face_id in request.face_ids:
+                    row = db.conn.execute("SELECT embedding, dim FROM faces WHERE id=?", (face_id,)).fetchone()
+                    if row is None:
+                        raise HTTPException(404, "A selected face no longer exists; select it again")
+                    references.append([np.frombuffer(row["embedding"], dtype=np.float32, count=row["dim"])])
+                    decisions.append({})
+                for person_id in request.person_ids:
+                    rows = db.conn.execute("SELECT * FROM search_person_faces WHERE person_id=?", (person_id,)).fetchall()
+                    accepted = [r for r in rows if r["accepted"]]
+                    if not accepted:
+                        raise HTTPException(422, "Saved person needs at least one confirmed reference")
+                    references.append([np.frombuffer(r["embedding"], dtype=np.float32, count=r["dim"]) for r in accepted])
+                    # Face IDs are never silently remapped following re-indexing.
+                    # Archived embeddings preserve references; stale rejections need review.
+                    decisions.append({r["face_id"]: bool(r["accepted"]) for r in rows})
+            query = request.query.strip()
+            query_vec = wb.COORDINATOR.encode_text(query) if query else None
+            try:
+                result = wb.get_searcher().people_search(references, page=request.page,
+                    page_size=request.page_size, query_vec=query_vec, decisions=decisions)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            items = []
+            for item in result["results"]:
+                photo = db.photo(item["id"])
+                if photo is None:
+                    continue
+                item.update(filename=photo["filename"], folder=photo["folder"],
+                    notes=photo["notes"] or "", tags=db.tags_for(item["id"]),
+                    thumb_url=f'/api/photos/{item["id"]}/thumbnail')
+                items.append(item)
+            result.update(results=items, count=len(items), index_version=db.face_version,
+                thresholds_calibrated=False, semantic_scope="whole_photo" if query else None,
+                source={"face_ids": request.face_ids, "person_ids": request.person_ids}, mode="all_people")
+            return result
+
+        return await asyncio.to_thread(run)
+
+    return router

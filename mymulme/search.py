@@ -15,6 +15,7 @@ class SearchEngine:
         self._face_photo_ids: list[int] | None = None
         self._face_matrix: np.ndarray | None = None
         self._face_version: int = -1
+        self._face_evidence = []
 
     def invalidate_cache(self):
         """Explicitly invalidate in-memory matrix caches."""
@@ -80,6 +81,7 @@ class SearchEngine:
                 return self._face_photo_ids, self._face_matrix
 
             rows = self.db.face_rows()
+            self._face_evidence = [dict(row) for row in rows]
             if not rows:
                 self._face_photo_ids = []
                 self._face_matrix = None
@@ -96,6 +98,98 @@ class SearchEngine:
             self._face_matrix = X
             self._face_version = db_ver if db_ver is not None else 0
             return photo_ids, X
+
+    def people_search(self, references, *, minimum=0.42, high=0.65, page=1, page_size=60, query_vec=None, decisions=None):
+        """Exact cosine threshold retrieval; one distinct detection per selected person.
+
+        references is a sequence of nonempty sequences of confirmed reference vectors.
+        Thresholds are operating parameters, not calibrated identity probabilities.
+        """
+        if not references or len(references) > 8:
+            raise ValueError("Select between one and eight people")
+        if not -1 <= minimum <= high <= 1 or page < 1 or not 1 <= page_size <= 200:
+            raise ValueError("Invalid thresholds or pagination")
+        with self._lock:
+            photo_ids, matrix = self._get_face_matrix()
+            evidence = self._face_evidence[:]
+        if matrix is None:
+            return {"results": [], "total": 0, "page": page, "page_size": page_size, "pages": 0}
+        norms = np.linalg.norm(matrix, axis=1)
+        valid = np.isfinite(matrix).all(axis=1) & (norms > 0)
+        normalized = matrix / np.where(norms > 0, norms, 1)[:, None]
+        score_columns = []
+        for person in references:
+            if not person:
+                raise ValueError("Each person requires a reference")
+            vectors = np.asarray(person, dtype=np.float32)
+            if vectors.ndim != 2 or vectors.shape[1] != matrix.shape[1]:
+                raise ValueError("Reference embedding dimensions do not match the index")
+            lengths = np.linalg.norm(vectors, axis=1)
+            if not np.isfinite(vectors).all() or (lengths <= 0).any():
+                raise ValueError("Reference embeddings must be finite and nonzero")
+            score_columns.append(np.max(normalized @ (vectors / lengths[:, None]).T, axis=1))
+        scores = np.stack(score_columns, axis=1)
+        measured_scores = scores.copy()
+        if decisions:
+            for idx, row in enumerate(evidence):
+                for person, choices in enumerate(decisions):
+                    if row["id"] in choices:
+                        scores[idx, person] = 1.0 if choices[row["id"]] else -np.inf
+        by_photo = {}
+        for idx in np.flatnonzero(valid & (scores >= minimum).any(axis=1)):
+            by_photo.setdefault(photo_ids[idx], []).append(int(idx))
+
+        def assignment(indices, threshold):
+            # Augmenting-path bipartite matching avoids greedy reuse of a face.
+            options = [[i for i in indices if scores[i, p] >= threshold] for p in range(len(references))]
+            owners = {}
+            def place(person, seen):
+                for idx in sorted(options[person], key=lambda i: (-scores[i, person], i)):
+                    if idx in seen:
+                        continue
+                    seen.add(idx)
+                    if idx not in owners or place(owners[idx], seen):
+                        owners[idx] = person
+                        return True
+                return False
+            if not all(place(p, set()) for p in sorted(range(len(references)), key=lambda p: len(options[p]))):
+                return None
+            return sorted(((p, i) for i, p in owners.items()))
+
+        import json
+        results = []
+        for pid, indices in by_photo.items():
+            selected = assignment(indices, high)
+            tier = "high_confidence" if selected is not None else "possible"
+            if selected is None:
+                selected = assignment(indices, minimum)
+            if selected is None:
+                continue
+            faces = []
+            for person, idx in selected:
+                row = evidence[idx]
+                try:
+                    bbox = json.loads(row.get("bbox") or "[]")
+                except (TypeError, ValueError):
+                    bbox = []
+                faces.append({"person_index": person, "face_id": row["id"], "bbox": bbox,
+                              "score": float(np.clip(measured_scores[idx, person], -1, 1)),
+                              "confirmed": bool(decisions and decisions[person].get(row["id"], False))})
+            if all(f["confirmed"] for f in faces):
+                tier = "confirmed"
+            results.append({"id": pid, "score": min(f["score"] for f in faces),
+                            "tier": tier, "matched_faces": faces})
+        if query_vec is not None:
+            semantic_ids, semantic_matrix = self._get_semantic_matrix()
+            semantic_scores = {} if semantic_matrix is None else dict(zip(semantic_ids, (semantic_matrix @ l2norm(query_vec)).tolist()))
+            for result in results:
+                result["semantic_score"] = semantic_scores.get(result["id"], -1.0)
+        tier_order = {"confirmed": 0, "high_confidence": 1, "possible": 2}
+        results.sort(key=lambda r: (tier_order[r["tier"]], -r.get("semantic_score", r["score"]), -r["score"], r["id"]))
+        total = len(results)
+        start = (page - 1) * page_size
+        return {"results": results[start:start + page_size], "total": total, "page": page,
+                "page_size": page_size, "pages": (total + page_size - 1) // page_size}
 
     def semantic_search(self, query_vec, k=50):
         ids, X = self._get_semantic_matrix()
