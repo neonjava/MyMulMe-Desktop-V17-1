@@ -39,6 +39,11 @@ CREATE TABLE IF NOT EXISTS tags(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT UNIQUE COLLATE NOCASE NOT NULL
 );
+CREATE TABLE IF NOT EXISTS photo_metadata (
+    photo_id INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+    event_name TEXT NOT NULL DEFAULT '', captured_at TEXT, date_source TEXT NOT NULL,
+    uploaded_at TEXT NOT NULL, location_json TEXT, content_sha256 TEXT
+);
 CREATE TABLE IF NOT EXISTS photo_tags(
     photo_id INTEGER NOT NULL,
     tag_id INTEGER NOT NULL,
@@ -600,6 +605,8 @@ class DB:
         tag: Optional[str] = None,
         has_notes: Optional[bool] = None,
         search: Optional[str] = None,
+        event_name: Optional[str] = None,
+        sort: str = "date_desc",
     ):
         """Paginated photo listing with optional filtering."""
         with self._lock:
@@ -610,6 +617,10 @@ class DB:
             if folder:
                 conditions.append("p.folder = ?")
                 params.append(folder)
+
+            if event_name is not None:
+                conditions.append("COALESCE(m.event_name, '') = ? COLLATE NOCASE")
+                params.append(event_name)
 
             if tag:
                 join_tags = True
@@ -623,23 +634,35 @@ class DB:
 
             if search:
                 like = f"%{search}%"
-                conditions.append("(p.filename LIKE ? OR p.notes LIKE ?)")
-                params.extend([like, like])
+                conditions.append("(p.filename LIKE ? OR p.notes LIKE ? OR m.event_name LIKE ?)")
+                params.extend([like, like, like])
 
             where_clause = ("WHERE " + " AND ".join(conditions)) if conditions else ""
 
+            ordering = {
+                "date_desc": "julianday(COALESCE(m.captured_at,m.uploaded_at,p.created_at)) DESC, p.id DESC",
+                "date_asc": "julianday(COALESCE(m.captured_at,m.uploaded_at,p.created_at)) ASC, p.id ASC",
+                "uploaded_desc": "julianday(COALESCE(m.uploaded_at,p.created_at)) DESC, p.id DESC",
+            }.get(sort)
+            if ordering is None:
+                raise ValueError("Unsupported photo sort")
+            metadata_join = "LEFT JOIN photo_metadata m ON m.photo_id=p.id"
+            fields = "p.*, COALESCE(m.event_name,'') AS event_name, m.captured_at, COALESCE(m.uploaded_at,p.created_at) AS uploaded_at, COALESCE(m.date_source,'upload') AS date_source"
+
             if join_tags:
                 count_sql = f"""SELECT COUNT(DISTINCT p.id) FROM photos p
+                               {metadata_join}
                                JOIN photo_tags pt ON pt.photo_id=p.id
                                JOIN tags t ON t.id=pt.tag_id
                                {where_clause}"""
-                query_sql = f"""SELECT DISTINCT p.* FROM photos p
+                query_sql = f"""SELECT DISTINCT {fields} FROM photos p
+                               {metadata_join}
                                JOIN photo_tags pt ON pt.photo_id=p.id
                                JOIN tags t ON t.id=pt.tag_id
-                               {where_clause} ORDER BY p.id DESC LIMIT ? OFFSET ?"""
+                               {where_clause} ORDER BY {ordering} LIMIT ? OFFSET ?"""
             else:
-                count_sql = f"SELECT COUNT(*) FROM photos p {where_clause}"
-                query_sql = f"SELECT p.* FROM photos p {where_clause} ORDER BY p.id DESC LIMIT ? OFFSET ?"
+                count_sql = f"SELECT COUNT(*) FROM photos p {metadata_join} {where_clause}"
+                query_sql = f"SELECT {fields} FROM photos p {metadata_join} {where_clause} ORDER BY {ordering} LIMIT ? OFFSET ?"
 
             total = self.conn.execute(count_sql, params).fetchone()[0]
             offset = max(0, (page - 1) * page_size)
@@ -835,6 +858,13 @@ class DB:
                 (user_id,),
             ).fetchall()
             return [r["photo_id"] for r in rows]
+
+    def user_owns_photo(self, user_id: int, photo_id: int) -> bool:
+        with self._lock:
+            return self.conn.execute(
+                "SELECT 1 FROM user_photos WHERE user_id=? AND photo_id=?",
+                (user_id, photo_id),
+            ).fetchone() is not None
 
     # --- Production identity portal ---
     def create_pending_identity(self, email: str, full_name: str) -> Optional[Dict[str, Any]]:

@@ -192,20 +192,25 @@ class EvidenceSearchRequest(BaseModel):
     candidate_ids: list[int] = Field(max_length=5000)
 
 
+_service_lock = threading.Lock()
+_service = None
+
+
+def evidence_service(db):
+    global _service
+    with _service_lock:
+        if _service is None or _service.db is not db:
+            if _service is not None:
+                _service.close()
+            _service = SceneEvidenceService(db)
+        return _service
+
+
 def create_scene_evidence_router():
     from . import web_backend as wb
     router = APIRouter(prefix="/api/scene-evidence", dependencies=[Depends(wb.require_admin)])
-    service_lock = threading.Lock()
-    service = None
     def get_service():
-        nonlocal service
-        with service_lock:
-            db = wb.get_db()
-            if service is None or service.db is not db:
-                if service is not None:
-                    service.close()
-                service = SceneEvidenceService(db)
-            return service
+        return evidence_service(wb.get_db())
     @router.post("/jobs")
     def enqueue(request: EvidenceJobRequest):
         return get_service().enqueue(request.photo_id, interactive=request.interactive)

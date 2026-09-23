@@ -2,6 +2,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import pytest
 from mymulme import config, storage
+from test_web import isolated_app
 
 
 def test_explicit_folder_and_status_do_not_mutate_config(tmp_path, monkeypatch):
@@ -51,3 +52,19 @@ def test_mounted_folder_never_requests_mount(tmp_path, monkeypatch):
     monkeypatch.setenv("MYMULME_PHOTO_DIR", str(tmp_path))
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("Must not mount"))
     assert config.mount_external_drive()[0]
+
+
+def test_drive_api_requires_admin(isolated_app, monkeypatch):
+    from mymulme import web_backend as wb
+    client, db, _, _ = isolated_app
+    assert client.get("/api/drive/status").status_code in (401, 403)
+    assert client.post("/api/drive/mount").status_code in (401, 403)
+    assert db.create_user("drive_admin", "safe-long-password", role="admin")
+    login = client.post("/api/auth/login", json={"username": "drive_admin", "password": "safe-long-password"})
+    assert login.status_code == 200
+    monkeypatch.setattr(config, "mount_external_drive", lambda: (True, "Ready"))
+    monkeypatch.setattr(wb, "drive_status", lambda: {"mounted": True, "path": "/mock/MyMulMe"})
+    assert client.get("/api/drive/status").json()["mounted"]
+    mounted = client.post("/api/drive/mount")
+    assert mounted.status_code == 200
+    assert mounted.json()["path"] == "/mock/MyMulMe"

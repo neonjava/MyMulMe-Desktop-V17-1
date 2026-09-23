@@ -13,6 +13,7 @@ class PeopleSearchRequest(BaseModel):
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=60, ge=1, le=200)
     query: str = Field(default="", max_length=1000)
+    ocr_query: str = Field(default="", max_length=500)
 
 
 class PersonCreate(BaseModel):
@@ -53,8 +54,14 @@ def save_correction(db, person_id, face_id, accepted):
         db.conn.execute("""INSERT INTO search_person_faces
             (person_id,face_id,photo_id,bbox,embedding,dim,accepted) VALUES (?,?,?,?,?,?,?)
             ON CONFLICT(person_id,face_id) DO UPDATE SET accepted=excluded.accepted,
+            photo_id=excluded.photo_id,bbox=excluded.bbox,embedding=excluded.embedding,dim=excluded.dim,
             updated_at=CURRENT_TIMESTAMP""", (person_id, face_id, row["photo_id"], row["bbox"],
                 row["embedding"], row["dim"], int(accepted)))
+
+
+def correction_is_current(saved, current):
+    return current is not None and all(saved[key] == current[key]
+        for key in ("photo_id", "bbox", "embedding", "dim"))
 
 
 def create_people_router():
@@ -68,7 +75,8 @@ def create_people_router():
         with db._lock:
             return {"people": [dict(r) for r in db.conn.execute("""SELECT p.*,
                 (SELECT COUNT(*) FROM search_person_faces r LEFT JOIN faces f ON f.id=r.face_id
-                 WHERE r.person_id=p.id AND f.id IS NULL) AS stale_corrections
+                 WHERE r.person_id=p.id AND (f.id IS NULL OR f.photo_id!=r.photo_id
+                    OR f.bbox IS NOT r.bbox OR f.embedding!=r.embedding OR f.dim!=r.dim)) AS stale_corrections
                 FROM search_people p ORDER BY name,id""")]}
 
     @router.post("")
@@ -117,12 +125,22 @@ def create_people_router():
                     references.append([np.frombuffer(r["embedding"], dtype=np.float32, count=r["dim"]) for r in accepted])
                     # Face IDs are never silently remapped following re-indexing.
                     # Archived embeddings preserve references; stale rejections need review.
-                    decisions.append({r["face_id"]: bool(r["accepted"]) for r in rows})
+                    current = {r["id"]: r for r in db.conn.execute("SELECT * FROM faces WHERE id IN (" +
+                        ",".join("?" for _ in rows) + ")", [r["face_id"] for r in rows])} if rows else {}
+                    decisions.append({r["face_id"]: bool(r["accepted"]) for r in rows
+                                      if correction_is_current(r, current.get(r["face_id"]))})
             query = request.query.strip()
             query_vec = wb.COORDINATOR.encode_text(query) if query else None
+            photo_filter = None
+            if request.ocr_query.strip():
+                from .scene_evidence import evidence_service
+                service = evidence_service(db)
+                if not service.available:
+                    raise HTTPException(503, "Local OCR is unavailable; install Tesseract to index visible text")
+                photo_filter = lambda ids: [r["photo_id"] for r in service.search(request.ocr_query, ids)]
             try:
                 result = wb.get_searcher().people_search(references, page=request.page,
-                    page_size=request.page_size, query_vec=query_vec, decisions=decisions)
+                    page_size=request.page_size, query_vec=query_vec, decisions=decisions, photo_filter=photo_filter)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
             items = []
@@ -136,6 +154,7 @@ def create_people_router():
                 items.append(item)
             result.update(results=items, count=len(items), index_version=db.face_version,
                 thresholds_calibrated=False, semantic_scope="whole_photo" if query else None,
+                ocr_scope="indexed_visible_text_only" if photo_filter else None,
                 source={"face_ids": request.face_ids, "person_ids": request.person_ids}, mode="all_people")
             return result
 

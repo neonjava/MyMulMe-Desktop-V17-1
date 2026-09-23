@@ -73,6 +73,15 @@ def test_private_registration_approval_face_login_and_gallery(isolated_app, monk
     assert gallery.status_code == 200
     photos = gallery.json()["photos"]
     assert photos
+    first_page = client.get('/api/v1/me/photos?page_size=1').json()
+    assert len(first_page['photos']) == 1
+    assert first_page['total'] == len(photos)
+    if len(photos) > 1:
+        assert first_page['next_offset'] == 1
+        second_page = client.get('/api/v1/me/photos?page_size=1&offset=1').json()
+        assert second_page['photos'][0] != first_page['photos'][0]
+    assert client.get('/api/v1/me/photos?offset=-1').status_code == 422
+    assert client.get('/api/v1/me/photos?page_size=201').status_code == 422
     assert set(photos[0]) == {"thumbnail", "view"}
     serialized = str(photos[0]).lower()
     for forbidden in ("filename", "folder", "score", "photo_id", "tags", "notes"):
@@ -88,6 +97,11 @@ def test_private_registration_approval_face_login_and_gallery(isolated_app, monk
         Path(db.photo(photo_id)["path"]).unlink()
     assert client.get(photos[0]["thumbnail"]).status_code == 200
     assert client.get(photos[0]["view"]).status_code == 200
+
+    # Membership is rechecked after a link was issued; a revoked match cannot
+    # remain accessible until the signed URL expires.
+    db.replace_user_matches(int(identity['id']), [])
+    assert client.get(photos[0]['thumbnail']).status_code == 403
 
 
 def test_portal_media_requires_approved_face_session(isolated_app):

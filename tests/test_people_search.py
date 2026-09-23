@@ -28,6 +28,15 @@ def test_all_results_are_paginated_without_top_100_limit():
     assert first["results"][0]["score"] == pytest.approx(1)
 
 
+def test_evidence_filter_runs_before_pagination_and_counting():
+    engine = SearchEngine(FaceDB([face(i, i, [1, 0]) for i in range(1, 152)]))
+    result = engine.people_search([[[1, 0]]], page_size=10,
+                                 photo_filter=lambda ids: [i for i in ids if i > 140])
+    assert result["total"] == 11
+    assert result["pages"] == 2
+    assert result["results"][0]["id"] == 141
+
+
 def test_multi_person_requires_distinct_faces_and_finds_augmenting_assignment():
     engine = SearchEngine(FaceDB([face(1, 1, [1, 1]), face(2, 2, [1, 1]), face(3, 2, [1, 0])]))
     result = engine.people_search([[[1, 0]], [[0, 1]]], minimum=.6, high=.65)
@@ -85,4 +94,31 @@ def test_saved_reference_survives_missing_detection_and_reports_stale(tmp_path):
     row = db.conn.execute("SELECT * FROM search_person_faces").fetchone()
     assert row["accepted"] == 1
     assert np.frombuffer(row["embedding"], dtype=np.float32).tolist() == [1, 0]
+    db.conn.close()
+
+
+def test_reused_face_id_does_not_reuse_old_correction(tmp_path):
+    import sqlite3
+    import threading
+    from mymulme.people_search import ensure_people_schema, save_correction, correction_is_current
+    class Store:
+        _lock = threading.RLock()
+        conn = sqlite3.connect(tmp_path / "reuse.sqlite")
+    db = Store()
+    db.conn.row_factory = sqlite3.Row
+    db.conn.execute("CREATE TABLE faces(id INTEGER PRIMARY KEY,photo_id INTEGER,bbox TEXT,embedding BLOB,dim INTEGER)")
+    first = np.asarray([1, 0], dtype=np.float32).tobytes()
+    second = np.asarray([0, 1], dtype=np.float32).tobytes()
+    db.conn.execute("INSERT INTO faces VALUES (1,2,'[1,2,3,4]',?,2)", (first,))
+    ensure_people_schema(db)
+    db.conn.execute("INSERT INTO search_people(id,name) VALUES (1,'Test')")
+    save_correction(db, 1, 1, False)
+    saved = db.conn.execute("SELECT * FROM search_person_faces").fetchone()
+    db.conn.execute("DELETE FROM faces")
+    db.conn.execute("INSERT INTO faces VALUES (1,3,'[8,9,10,11]',?,2)", (second,))
+    reused = db.conn.execute("SELECT * FROM faces").fetchone()
+    assert not correction_is_current(saved, reused)
+    save_correction(db, 1, 1, True)
+    refreshed = db.conn.execute("SELECT * FROM search_person_faces").fetchone()
+    assert correction_is_current(refreshed, reused)
     db.conn.close()

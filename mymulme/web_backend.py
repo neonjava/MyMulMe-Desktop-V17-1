@@ -25,7 +25,7 @@ from fastapi import Cookie, Depends, FastAPI, File, Form, Header, HTTPException,
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from PIL import Image
+from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
 from .config import (
@@ -55,6 +55,7 @@ from .model_coordinator import COORDINATOR
 from .models import l2norm
 from .search import SearchEngine
 from .tasks import SCENE_MANAGER
+from .storage import drive_status, resolve_photo_path
 
 # Ensure required runtime directories exist
 THUMB_DIR.mkdir(parents=True, exist_ok=True)
@@ -425,11 +426,11 @@ def make_thumbnail_file(source_path: str, photo_id: int) -> Optional[Path]:
     if thumb_path.exists():
         return thumb_path
     try:
-        p = Path(source_path)
+        p = resolve_photo_path(source_path)
         if not p.exists():
             return None
         with Image.open(p) as im:
-            im = im.convert("RGB")
+            im = ImageOps.exif_transpose(im).convert("RGB")
             im.thumbnail((360, 270), Image.Resampling.LANCZOS)
             im.save(thumb_path, format="JPEG", quality=85)
         return thumb_path
@@ -577,11 +578,7 @@ async def get_status():
         return {
             "app_name": APP_NAME,
             "app_version": APP_VERSION,
-            "external_drive": {
-                "mounted": drive_mounted,
-                "path": str(EXTERNAL_PHOTO_DIR),
-                "cache_path": str(EXTERNAL_CACHE),
-            },
+            "external_drive": drive_status(),
             "model_cache": {
                 "resolved_path": str(MODEL_CACHE_DIR),
                 "jina_cached": (Path.home() / ".cache" / "huggingface" / "hub" / "models--jinaai--jina-clip-v2").exists(),
@@ -601,6 +598,22 @@ async def get_status():
     return await asyncio.to_thread(_collect)
 
 
+@app.post("/api/drive/mount")
+async def mount_drive_endpoint(admin: Dict[str, Any] = Depends(require_admin)):
+    """Attempt to mount the external photo drive and return updated mount status."""
+    def _mount():
+        from .config import mount_external_drive
+        success, message = mount_external_drive()
+        return {**drive_status(), "success": success, "message": message}
+    return await asyncio.to_thread(_mount)
+
+
+@app.get("/api/drive/status")
+async def drive_status_endpoint(admin: Dict[str, Any] = Depends(require_admin)):
+    """Return current external photo drive mount status."""
+    return await asyncio.to_thread(drive_status)
+
+
 @app.get("/api/photos")
 async def list_photos(
     page: int = Query(default=1, ge=1),
@@ -609,6 +622,8 @@ async def list_photos(
     tag: Optional[str] = None,
     has_notes: Optional[bool] = None,
     search: Optional[str] = None,
+    event_name: Optional[str] = None,
+    sort: str = Query(default="date_desc", pattern="^(date_desc|date_asc|uploaded_desc)$"),
 ):
     """Retrieve paginated photos with metadata."""
     def _fetch():
@@ -620,6 +635,8 @@ async def list_photos(
             tag=tag,
             has_notes=has_notes,
             search=search,
+            event_name=event_name,
+            sort=sort,
         )
         items = []
         for r in rows:
@@ -634,6 +651,10 @@ async def list_photos(
                 "height": r["height"],
                 "file_size": r["file_size"],
                 "notes": r["notes"] or "",
+                "event_name": r["event_name"],
+                "captured_at": r["captured_at"],
+                "uploaded_at": r["uploaded_at"],
+                "date_source": r["date_source"],
                 "indexed_semantic": bool(r["indexed_semantic"]),
                 "indexed_face": bool(r["indexed_face"]),
                 "tags": tags,
@@ -737,7 +758,7 @@ async def get_photo_file(photo_id: int):
         row = db.photo(photo_id)
         if row is None:
             raise HTTPException(status_code=404, detail="Photo record not found")
-        file_path = Path(row["path"])
+        file_path = resolve_photo_path(row["path"])
         try:
             if file_path.exists() and file_path.is_file():
                 media_type = "image/jpeg"
@@ -1419,8 +1440,15 @@ async def bulk_remove_tag(req: BulkRemoveTagRequest):
 async def user_upload_photo(
     file: UploadFile = File(...),
     user: Dict[str, Any] = Depends(require_user),
+    metadata: str = Form("{}"),
 ):
     """Upload a personal photo, store in data/uploads/users/<user_id>, generate thumb, index, and record ownership."""
+    from .photo_metadata import PhotoMetadata, save_upload_metadata
+    from pydantic import ValidationError
+    try:
+        upload_metadata = PhotoMetadata.model_validate_json(metadata)
+    except ValidationError:
+        raise HTTPException(422, "Invalid upload metadata")
     chunks = []
     total_bytes = 0
     chunk_size = 64 * 1024
@@ -1447,12 +1475,26 @@ async def user_upload_photo(
     saved_path = user_dir / saved_name
 
     def _process_user_photo():
+        exif_date = None
         try:
             with Image.open(io.BytesIO(contents)) as im:
-                im.verify()
+                from datetime import datetime
+                raw_date = im.getexif().get(306)
+                try:
+                    raw_date = im.getexif().get_ifd(34665).get(36867) or raw_date
+                except (KeyError, TypeError, AttributeError):
+                    pass
+                if raw_date:
+                    try:
+                        exif_date = datetime.strptime(str(raw_date), "%Y:%m:%d %H:%M:%S").isoformat()
+                    except ValueError:
+                        pass
                 w, h = im.size
                 if w * h > MAX_PIXELS:
                     raise HTTPException(status_code=400, detail="Image exceeds 50 Megapixel safety limit.")
+                if im.getexif().get(274, 1) in (5, 6, 7, 8):
+                    w, h = h, w
+                im.verify()
         except HTTPException:
             raise
         except Exception as e:
@@ -1466,14 +1508,17 @@ async def user_upload_photo(
             height=h,
             file_size=len(contents),
         )
-        db.set_notes(photo_id, f"Uploaded by {user['username']}")
+        save_upload_metadata(db, photo_id, upload_metadata, exif_date=exif_date,
+                             content_sha256=hashlib.sha256(contents).hexdigest())
+        with db._lock:
+            db.conn.execute("UPDATE photos SET filename=? WHERE id=?", (Path(file.filename or saved_name).name, photo_id))
         db.link_user_photo(user["id"], photo_id)
 
         # Generate thumbnail
         thumb_path = THUMB_DIR / f"{photo_id}.jpg"
         try:
             with Image.open(saved_path) as im:
-                im = im.convert("RGB")
+                im = ImageOps.exif_transpose(im).convert("RGB")
                 im.thumbnail((360, 270), Image.Resampling.LANCZOS)
                 thumb_path.parent.mkdir(parents=True, exist_ok=True)
                 im.save(thumb_path, "JPEG", quality=85)
@@ -1929,6 +1974,12 @@ def get_indexing_progress():
 # shared authentication dependencies above exist, avoiding circular imports.
 from .production_portal import router as production_router
 app.include_router(production_router)
+from .photo_metadata import create_metadata_router
+app.include_router(create_metadata_router())
+from .people_search import create_people_router
+app.include_router(create_people_router())
+from .scene_evidence import create_scene_evidence_router
+app.include_router(create_scene_evidence_router())
 
 # Mount static files
 app.mount("/static", StaticFiles(directory=str(WEB_STATIC_DIR)), name="static")

@@ -22,7 +22,7 @@ from typing import Any, Optional
 
 import numpy as np
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 from PIL import Image, ImageChops, ImageStat
@@ -456,23 +456,27 @@ def _verify_media_token(token: str, user_id: int) -> tuple[int, str]:
 
 
 @router.get("/me/photos")
-async def my_photos(user: dict[str, Any] = Depends(_portal_user)):
+async def my_photos(user: dict[str, Any] = Depends(_portal_user),
+                    offset: int = Query(0, ge=0), page_size: int = Query(60, ge=1, le=200)):
+    total = _db().portal_photo_count(int(user["id"]))
     return {"photos": [
         {"thumbnail": f"/api/v1/media/{_media_token(user['id'], pid, 'thumb')}",
          "view": f"/api/v1/media/{_media_token(user['id'], pid, 'view')}"}
-        for pid in _db().portal_photo_ids(int(user["id"]))
-    ]}
+        for pid in _db().portal_photo_ids(int(user["id"]), limit=page_size, offset=offset)
+    ], "total": total, "next_offset": offset + page_size if offset + page_size < total else None}
 
 
 @router.get("/media/{token}")
 async def protected_media(token: str, user: dict[str, Any] = Depends(_portal_user)):
     photo_id, kind = _verify_media_token(token, int(user["id"]))
-    if photo_id not in set(_db().portal_photo_ids(int(user["id"]), limit=5000)):
+    if not (_db().portal_has_photo(int(user["id"]), photo_id)
+            or _db().user_owns_photo(int(user["id"]), photo_id)):
         raise HTTPException(403, "This photo is not in your gallery.")
     row = _db().photo(photo_id)
     if not row:
         raise HTTPException(404, "Photo unavailable.")
-    path = Path(row["path"])
+    from .storage import resolve_photo_path
+    path = resolve_photo_path(row["path"])
     if kind == "thumb":
         cached = _wb().THUMB_DIR / f"{photo_id}.jpg"
         if cached.is_file():
