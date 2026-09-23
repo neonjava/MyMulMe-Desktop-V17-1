@@ -101,6 +101,7 @@ INSIGHTFACE_ROOT = resolve_insightface_root()
 
 APP_NAME = "MyMulMe Desktop"
 APP_VERSION = "17.1.0"
+PRIVATE_GALLERY_THRESHOLD = max(0.65, float(os.environ.get("MYMULME_GALLERY_THRESHOLD", "0.65")))
 
 # Pin both the weights repository and the external trust_remote_code repository.
 # These commits were resolved from the respective official main branches on

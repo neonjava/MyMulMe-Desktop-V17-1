@@ -99,7 +99,7 @@ class SearchEngine:
             self._face_version = db_ver if db_ver is not None else 0
             return photo_ids, X
 
-    def people_search(self, references, *, minimum=0.42, high=0.65, page=1, page_size=60, query_vec=None, decisions=None, photo_filter=None):
+    def people_search(self, references, *, minimum=0.55, high=0.65, page=1, page_size=60, query_vec=None, decisions=None, photo_filter=None):
         """Exact cosine threshold retrieval; one distinct detection per selected person.
 
         references is a sequence of nonempty sequences of confirmed reference vectors.

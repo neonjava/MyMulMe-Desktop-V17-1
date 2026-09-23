@@ -27,7 +27,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 from PIL import Image, ImageChops, ImageStat
 
-from .config import DATA_DIR
+from .config import DATA_DIR, PRIVATE_GALLERY_THRESHOLD
 from .logging_config import LOGGER
 from .model_coordinator import COORDINATOR
 from .models import l2norm
@@ -505,7 +505,7 @@ def _build_matches(user_id: int) -> int:
         return 0
     vector = _decrypt_embedding(profiles[0])
     hits = _wb().get_searcher().face_search(vector, k=5000)
-    threshold = float(os.environ.get("MYMULME_GALLERY_THRESHOLD", "0.42"))
+    threshold = PRIVATE_GALLERY_THRESHOLD
     best: dict[int, float] = {}
     for photo_id, score in hits:
         if float(score) >= threshold:

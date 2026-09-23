@@ -45,7 +45,7 @@ def test_multi_person_requires_distinct_faces_and_finds_augmenting_assignment():
 
 
 def test_possible_matches_appear_after_high_and_unrelated_are_excluded():
-    engine = SearchEngine(FaceDB([face(1, 1, [.5, .866]), face(2, 2, [1, 0]), face(3, 3, [0, 1])]))
+    engine = SearchEngine(FaceDB([face(1, 1, [.6, .8]), face(2, 2, [1, 0]), face(3, 3, [0, 1])]))
     result = engine.people_search([[[1, 0]]])
     assert [(r["id"], r["tier"]) for r in result["results"]] == [(2, "high_confidence"), (1, "possible")]
 
