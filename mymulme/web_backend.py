@@ -381,6 +381,7 @@ class FaceSearchRequest(BaseModel):
     photo_id: Optional[int] = None
     face_id: Optional[int] = None
     k: int = Field(default=50, ge=1, le=200)
+    page: int = Field(default=1, ge=1)
 
 
 class HybridSearchRequest(BaseModel):
@@ -389,6 +390,7 @@ class HybridSearchRequest(BaseModel):
     face_id: Optional[int] = None
     beta: float = Field(default=1.0, ge=0.0, le=50.0)
     k: int = Field(default=50, ge=1, le=200)
+    page: int = Field(default=1, ge=1)
 
 
 class StartIndexRequest(BaseModel):
@@ -820,6 +822,32 @@ async def search_semantic(req: SemanticSearchRequest):
     return await asyncio.to_thread(_search)
 
 
+def _person_page(face_vec, *, page: int, page_size: int, query: str = "", beta: float = 1.0):
+    """Compatibility response for the older face/hybrid APIs, without top-K truncation."""
+    query_vec = COORDINATOR.encode_text(query) if query else None
+    found = get_searcher().people_search([[face_vec]], page=page, page_size=page_size,
+        query_vec=query_vec, semantic_min=0.10 if query else None)
+    db = get_db()
+    results = []
+    for match in found["results"]:
+        photo = db.photo(match["id"])
+        if photo is None:
+            continue
+        item = {"id": match["id"], "score": round(float(match["score"]), 4),
+            "face_score": round(float(match["score"]), 4),
+            "tier": match["tier"], "matched_faces": match["matched_faces"],
+            "filename": photo["filename"], "folder": photo["folder"],
+            "notes": photo["notes"] or "", "tags": db.tags_for(match["id"]),
+            "thumb_url": f'/api/photos/{match["id"]}/thumbnail'}
+        if query:
+            item["semantic_score"] = round(float(match["semantic_score"]), 4)
+            item["total_score"] = round(float(match["semantic_score"] + beta * match["score"]), 4)
+        results.append(item)
+    return {"count": len(results), "total": found["total"], "pages": found["pages"],
+            "page": page, "page_size": page_size, "results": results,
+            "thresholds_calibrated": False, "semantic_scope": "whole_photo_filter" if query else None}
+
+
 @app.post("/api/search/face")
 async def search_face_json(req: FaceSearchRequest):
     """Face search using a face vector from an existing photo in the database."""
@@ -844,25 +872,7 @@ async def search_face_json(req: FaceSearchRequest):
         if face_vec is None:
             raise HTTPException(status_code=404, detail="No face embedding found for the specified photo_id or face_id")
 
-        searcher = get_searcher()
-        hits = searcher.face_search(face_vec, k=req.k * 3)
-        from mymulme.search import deduplicate_results
-        hits, _ = deduplicate_results(hits, db)
-        hits = hits[:req.k]
-        results = []
-        for pid, score in hits:
-            r = db.photo(pid)
-            if r:
-                results.append({
-                    "id": pid,
-                    "score": round(float(score), 4),
-                    "filename": r["filename"],
-                    "folder": r["folder"],
-                    "notes": r["notes"] or "",
-                    "tags": db.tags_for(pid),
-                    "thumb_url": f"/api/photos/{pid}/thumbnail",
-                })
-        return {"source": source_info, "count": len(results), "results": results}
+        return {"source": source_info, **_person_page(face_vec, page=req.page, page_size=req.k)}
 
     return await asyncio.to_thread(_search)
 
@@ -1118,10 +1128,13 @@ async def detect_faces_preview(file: UploadFile = File(...)):
 async def search_face_upload(
     file: UploadFile = File(...),
     k: int = Form(50),
+    page: int = Form(1),
 ):
     """Face search using an uploaded reference image with strict validation."""
     if k < 1 or k > 200:
         raise HTTPException(status_code=400, detail="Parameter k must be between 1 and 200")
+    if page < 1:
+        raise HTTPException(status_code=400, detail="Page must be positive")
 
     # Read bytes incrementally up to MAX_UPLOAD_BYTES without buffering oversized files
     chunks = []
@@ -1179,25 +1192,7 @@ async def search_face_upload(
                     )
                 raise HTTPException(status_code=422, detail=f"Face extraction failed: {err_msg}")
 
-            db = get_db()
-            searcher = get_searcher()
-            hits = searcher.face_search(face_vec, k=k)
-
-            results = []
-            for pid, score in hits:
-                r = db.photo(pid)
-                if r:
-                    results.append({
-                        "id": pid,
-                        "score": round(float(score), 4),
-                        "filename": r["filename"],
-                        "folder": r["folder"],
-                        "notes": r["notes"] or "",
-                        "tags": db.tags_for(pid),
-                        "thumb_url": f"/api/photos/{pid}/thumbnail",
-                    })
-
-            return {"count": len(results), "results": results}
+            return _person_page(face_vec, page=page, page_size=k)
         finally:
             temp_path.unlink(missing_ok=True)
 
@@ -1228,34 +1223,11 @@ async def search_hybrid(req: HybridSearchRequest):
         if face_vec is None:
             raise HTTPException(status_code=404, detail="Valid face embedding could not be resolved for hybrid search")
 
-        query_vec = COORDINATOR.encode_text(query)
-        searcher = get_searcher()
-        hits = searcher.hybrid(query_vec, face_vec, k=req.k * 3, beta=req.beta)
-        from mymulme.search import deduplicate_results
-        hits, _ = deduplicate_results(hits, db)
-        hits = hits[:req.k]
-
-        results = []
-        for pid, total, ss, fs in hits:
-            r = db.photo(pid)
-            if r:
-                results.append({
-                    "id": pid,
-                    "total_score": round(float(total), 4),
-                    "semantic_score": round(float(ss), 4),
-                    "face_score": round(float(fs), 4),
-                    "filename": r["filename"],
-                    "folder": r["folder"],
-                    "notes": r["notes"] or "",
-                    "tags": db.tags_for(pid),
-                    "thumb_url": f"/api/photos/{pid}/thumbnail",
-                })
         return {
             "query": query,
             "beta": req.beta,
             "formula": "S_final = S_semantic + beta * S_face",
-            "count": len(results),
-            "results": results,
+            **_person_page(face_vec, page=req.page, page_size=req.k, query=query, beta=req.beta),
         }
 
     return await asyncio.to_thread(_search)
@@ -1267,6 +1239,7 @@ async def search_hybrid_upload(
     query: str = Form(...),
     beta: float = Form(10.0),
     k: int = Form(100),
+    page: int = Form(1),
 ):
     """Hybrid multi-modal search combining a semantic text query and an uploaded targeted face image."""
     query = query.strip()
@@ -1274,6 +1247,8 @@ async def search_hybrid_upload(
         raise HTTPException(status_code=400, detail="Semantic query text cannot be empty")
     if k < 1 or k > 200:
         raise HTTPException(status_code=400, detail="Parameter k must be between 1 and 200")
+    if page < 1:
+        raise HTTPException(status_code=400, detail="Page must be positive")
     if beta < 0.0 or beta > 50.0:
         raise HTTPException(status_code=400, detail="Parameter beta must be between 0.0 and 50.0")
 
@@ -1332,39 +1307,12 @@ async def search_hybrid_upload(
                     )
                 raise HTTPException(status_code=422, detail=f"Target face extraction failed: {err_msg}")
 
-            # 2. Encode semantic query
-            query_vec = COORDINATOR.encode_text(query)
-
-            db = get_db()
-            searcher = get_searcher()
-            hits = searcher.hybrid(query_vec, face_vec, k=k * 3, beta=beta)
-            from mymulme.search import deduplicate_results
-            hits, _ = deduplicate_results(hits, db)
-            hits = hits[:k]
-
-            results = []
-            for pid, total, ss, fs in hits:
-                r = db.photo(pid)
-                if r:
-                    results.append({
-                        "id": pid,
-                        "total_score": round(float(total), 4),
-                        "semantic_score": round(float(ss), 4),
-                        "face_score": round(float(fs), 4),
-                        "filename": r["filename"],
-                        "folder": r["folder"],
-                        "notes": r["notes"] or "",
-                        "tags": db.tags_for(pid),
-                        "thumb_url": f"/api/photos/{pid}/thumbnail",
-                    })
-
             return {
                 "query": query,
                 "beta": beta,
                 "target_source": "upload",
                 "formula": "S_final = S_semantic + beta * S_face",
-                "count": len(results),
-                "results": results,
+                **_person_page(face_vec, page=page, page_size=k, query=query, beta=beta),
             }
         finally:
             temp_path.unlink(missing_ok=True)
