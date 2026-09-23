@@ -99,7 +99,7 @@ class SearchEngine:
             self._face_version = db_ver if db_ver is not None else 0
             return photo_ids, X
 
-    def people_search(self, references, *, minimum=0.55, high=0.65, page=1, page_size=60, query_vec=None, decisions=None, photo_filter=None):
+    def people_search(self, references, *, minimum=0.55, high=0.65, page=1, page_size=60, query_vec=None, semantic_min=None, decisions=None, photo_filter=None):
         """Exact cosine threshold retrieval; one distinct detection per selected person.
 
         references is a sequence of nonempty sequences of confirmed reference vectors.
@@ -184,6 +184,8 @@ class SearchEngine:
             semantic_scores = {} if semantic_matrix is None else dict(zip(semantic_ids, (semantic_matrix @ l2norm(query_vec)).tolist()))
             for result in results:
                 result["semantic_score"] = semantic_scores.get(result["id"], -1.0)
+            if semantic_min is not None:
+                results = [result for result in results if result["semantic_score"] >= semantic_min]
         tier_order = {"confirmed": 0, "high_confidence": 1, "possible": 2}
         if photo_filter is not None:
             allowed = set(photo_filter([r["id"] for r in results]))

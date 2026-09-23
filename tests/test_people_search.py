@@ -28,6 +28,53 @@ def test_all_results_are_paginated_without_top_100_limit():
     assert first["results"][0]["score"] == pytest.approx(1)
 
 
+def test_semantic_filter_counts_before_pagination_and_never_adds_nonfaces():
+    engine = SearchEngine(FaceDB([face(i, i, [1, 0]) for i in range(1, 152)]))
+    engine._get_semantic_matrix = lambda: (list(range(1, 161)),
+        np.asarray([[0.2 if i > 100 else 0.05, 0] for i in range(1, 161)], dtype=np.float32))
+    first = engine.people_search([[[1, 0]]], query_vec=np.array([1, 0]),
+        semantic_min=.10, page_size=40)
+    second = engine.people_search([[[1, 0]]], query_vec=np.array([1, 0]),
+        semantic_min=.10, page_size=40, page=2)
+    assert first["total"] == second["total"] == 51
+    assert len(first["results"]) == 40
+    assert len(second["results"]) == 11
+    assert all(item["id"] <= 151 for item in first["results"] + second["results"])
+
+
+def test_uploaded_reference_is_admin_scoped_and_expires(monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+    from fastapi.testclient import TestClient
+    from fastapi import HTTPException
+    import mymulme.people_search as people
+    import mymulme.web_backend as wb
+
+    class FakeCoordinator:
+        def best_face_embedding(self, path):
+            return np.array([1, 0], dtype=np.float32)
+    monkeypatch.setattr(wb, "COORDINATOR", FakeCoordinator())
+    image = BytesIO()
+    Image.new("RGB", (32, 32)).save(image, format="PNG")
+    with TestClient(wb.app) as client:
+        assert client.post("/api/people/upload-reference", files={"file": ("face.png", image.getvalue(), "image/png")}).status_code in (401, 403)
+        wb.app.dependency_overrides[wb.require_admin] = lambda: {"id": 7, "role": "admin"}
+        try:
+            response = client.post("/api/people/upload-reference", files={"file": ("face.png", image.getvalue(), "image/png")})
+            assert response.status_code == 200, response.text
+            token = response.json()["reference_token"]
+            assert people._reference_for(token, 7).tolist() == [1, 0]
+            with pytest.raises(HTTPException) as other_user:
+                people._reference_for(token, 8)
+            assert other_user.value.status_code == 410
+            people._references[token]["expires"] = 0
+            with pytest.raises(HTTPException) as expired:
+                people._reference_for(token, 7)
+            assert expired.value.status_code == 410
+        finally:
+            wb.app.dependency_overrides.pop(wb.require_admin, None)
+
+
 def test_evidence_filter_runs_before_pagination_and_counting():
     engine = SearchEngine(FaceDB([face(i, i, [1, 0]) for i in range(1, 152)]))
     result = engine.people_search([[[1, 0]]], page_size=10,

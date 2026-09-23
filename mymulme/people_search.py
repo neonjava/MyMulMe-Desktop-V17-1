@@ -3,14 +3,21 @@ from __future__ import annotations
 
 import asyncio
 import json
+import secrets
+import threading
+import time
+import uuid
+from io import BytesIO
 import numpy as np
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from PIL import Image
 from pydantic import BaseModel, Field
 
 
 class PeopleSearchRequest(BaseModel):
     face_ids: list[int] = Field(default_factory=list, max_length=8)
     person_ids: list[int] = Field(default_factory=list, max_length=8)
+    reference_token: str | None = Field(default=None, max_length=100)
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=60, ge=1, le=200)
     query: str = Field(default="", max_length=1000)
@@ -32,6 +39,23 @@ class PersonRegionRequest(BaseModel):
     face_id: int = Field(gt=0)
     query: str = Field(min_length=1, max_length=500)
     expression: str | None = Field(default=None, max_length=50)
+
+
+REFERENCE_TTL = 15 * 60
+_references = {}
+_references_lock = threading.RLock()
+
+
+def _reference_for(token: str, owner: int):
+    with _references_lock:
+        now = time.monotonic()
+        for key, record in list(_references.items()):
+            if record["expires"] <= now:
+                del _references[key]
+        record = _references.get(token)
+        if record is None or record["owner"] != owner:
+            raise HTTPException(410, "Uploaded reference expired; upload it again")
+        return record["embedding"]
 
 
 def ensure_people_schema(db):
@@ -76,6 +100,50 @@ def create_people_router():
     from . import web_backend as wb
     router = APIRouter(prefix="/api/people", dependencies=[Depends(wb.require_admin)])
 
+    @router.post("/upload-reference")
+    async def upload_reference(file: UploadFile = File(...), admin=Depends(wb.require_admin)):
+        if not file.content_type or not file.content_type.startswith("image/"):
+            raise HTTPException(415, "Upload an image file")
+        content = await file.read(20 * 1024 * 1024 + 1)
+        if not content or len(content) > 20 * 1024 * 1024:
+            raise HTTPException(413, "Reference image must be between 1 byte and 20 MB")
+        try:
+            with Image.open(BytesIO(content)) as image:
+                image.verify()
+            with Image.open(BytesIO(content)) as image:
+                if image.width * image.height > 50_000_000:
+                    raise HTTPException(413, "Reference image exceeds 50 megapixels")
+        except HTTPException:
+            raise
+        except (OSError, ValueError) as exc:
+            raise HTTPException(422, "Reference is not a valid image") from exc
+
+        def extract():
+            path = wb.UPLOAD_DIR / f"person_reference_{uuid.uuid4().hex}.tmp"
+            try:
+                path.write_bytes(content)
+                return np.asarray(wb.COORDINATOR.best_face_embedding(str(path)), dtype=np.float32)
+            finally:
+                path.unlink(missing_ok=True)
+        try:
+            vector = await asyncio.to_thread(extract)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if vector.ndim != 1 or not np.isfinite(vector).all() or np.linalg.norm(vector) == 0:
+            raise HTTPException(422, "No usable face embedding in the uploaded image")
+        token = secrets.token_urlsafe(32)
+        with _references_lock:
+            now = time.monotonic()
+            for key, record in list(_references.items()):
+                if record["expires"] <= now:
+                    del _references[key]
+            if len(_references) >= 32:
+                oldest = min(_references, key=lambda key: _references[key]["expires"])
+                del _references[oldest]
+            _references[token] = {"owner": int(admin["id"]), "embedding": vector,
+                                  "expires": now + REFERENCE_TTL}
+        return {"reference_token": token, "expires_in_seconds": REFERENCE_TTL}
+
     @router.get("")
     def list_people():
         db = wb.get_db()
@@ -106,8 +174,8 @@ def create_people_router():
         return {"saved": True}
 
     @router.post("/search")
-    async def search_people(request: PeopleSearchRequest):
-        if (not 1 <= len(request.face_ids) + len(request.person_ids) <= 8
+    async def search_people(request: PeopleSearchRequest, admin=Depends(wb.require_admin)):
+        if (not 1 <= len(request.face_ids) + len(request.person_ids) + bool(request.reference_token) <= 8
                 or len(set(request.face_ids)) != len(request.face_ids)
                 or len(set(request.person_ids)) != len(request.person_ids)
                 or any(i <= 0 for i in request.face_ids + request.person_ids)):
@@ -117,6 +185,9 @@ def create_people_router():
             db = wb.get_db()
             references = []
             decisions = []
+            if request.reference_token:
+                references.append([_reference_for(request.reference_token, int(admin["id"]))])
+                decisions.append({})
             ensure_people_schema(db)
             with db._lock:
                 for face_id in request.face_ids:
@@ -148,7 +219,9 @@ def create_people_router():
                 photo_filter = lambda ids: [r["photo_id"] for r in service.search(request.ocr_query, ids)]
             try:
                 result = wb.get_searcher().people_search(references, page=request.page,
-                    page_size=request.page_size, query_vec=query_vec, decisions=decisions, photo_filter=photo_filter)
+                    page_size=request.page_size, query_vec=query_vec,
+                    semantic_min=0.10 if query else None,
+                    decisions=decisions, photo_filter=photo_filter)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
             items = []
@@ -161,9 +234,10 @@ def create_people_router():
                     thumb_url=f'/api/photos/{item["id"]}/thumbnail')
                 items.append(item)
             result.update(results=items, count=len(items), index_version=db.face_version,
-                thresholds_calibrated=False, semantic_scope="whole_photo" if query else None,
+                thresholds_calibrated=False, semantic_scope="whole_photo_filter" if query else None,
                 ocr_scope="indexed_visible_text_only" if photo_filter else None,
-                source={"face_ids": request.face_ids, "person_ids": request.person_ids}, mode="all_people")
+                source={"face_ids": request.face_ids, "person_ids": request.person_ids,
+                        "uploaded_reference": bool(request.reference_token)}, mode="all_people")
             return result
 
         return await asyncio.to_thread(run)
