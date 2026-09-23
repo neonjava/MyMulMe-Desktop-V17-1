@@ -3396,6 +3396,9 @@ body.macos-theme {
 .search-info-bar { background: #edf2ff; border-color: #cbd8ff; }
 .photo-card:hover { border-color: #abbdf5; box-shadow: 0 12px 28px rgba(53, 99, 239, .14); }
 .photo-card.selected { border-color: #3563ef; box-shadow: 0 0 0 3px rgba(53, 99, 239, .18); }
+.card-person-evidence { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 9px 9px; border-top: 1px solid var(--border-subtle); }
+.card-person-evidence [role="status"] { flex-basis: 100%; color: var(--text-muted); font-size: 11px; line-height: 1.35; }
+.card-person-evidence .mac-btn { font-size: 11px; padding: 4px 7px; }
 
 /* Search source cards keep the selected photo, action, and explanation together. */
 [hidden] { display: none !important; }

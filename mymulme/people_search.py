@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import numpy as np
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -24,6 +25,13 @@ class PersonCreate(BaseModel):
 class FaceCorrection(BaseModel):
     face_id: int = Field(gt=0)
     accepted: bool
+
+
+class PersonRegionRequest(BaseModel):
+    photo_id: int = Field(gt=0)
+    face_id: int = Field(gt=0)
+    query: str = Field(min_length=1, max_length=500)
+    expression: str | None = Field(default=None, max_length=50)
 
 
 def ensure_people_schema(db):
@@ -158,6 +166,48 @@ def create_people_router():
                 source={"face_ids": request.face_ids, "person_ids": request.person_ids}, mode="all_people")
             return result
 
+        return await asyncio.to_thread(run)
+
+    @router.post("/region-evidence")
+    async def region_evidence(request: PersonRegionRequest):
+        """Inspect one selected face in one photo; never claim an action is verified."""
+        def run():
+            from .grounding import ground_person_query
+            from .storage import resolve_photo_path
+            db = wb.get_db()
+            with db._lock:
+                photo = db.photo(request.photo_id)
+                face = db.conn.execute(
+                    "SELECT bbox FROM faces WHERE id=? AND photo_id=?",
+                    (request.face_id, request.photo_id),
+                ).fetchone()
+                objects = db.get_scene_objects(request.photo_id)
+                analysis = db.get_scene_analysis(request.photo_id)
+            if photo is None or face is None:
+                raise HTTPException(404, "Selected face was not found in this photo")
+            source = resolve_photo_path(photo["path"])
+            if not source.is_file():
+                raise HTTPException(503, "Original photo is unavailable; reconnect its drive")
+            width, height = int(photo["width"] or 0), int(photo["height"] or 0)
+            boxes = []
+            if (analysis and analysis["status"] == "complete" and width > 0 and height > 0):
+                for obj in objects:
+                    if str(obj["label"]).casefold() != "person":
+                        continue
+                    box = json.loads(obj["bbox_json"])
+                    if len(box) == 4:
+                        boxes.append([box[0] * width, box[1] * height,
+                                      box[2] * width, box[3] * height])
+            try:
+                result = ground_person_query(source, face_id=request.face_id,
+                    face_box=json.loads(face["bbox"]), query=request.query,
+                    expression=request.expression, person_boxes=boxes,
+                    coordinator=wb.COORDINATOR)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            result.update(photo_id=request.photo_id, calibrated=False,
+                interpretation="Similarity is ranking evidence, not proof of an action or identity")
+            return result
         return await asyncio.to_thread(run)
 
     return router

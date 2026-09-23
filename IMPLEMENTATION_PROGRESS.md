@@ -7,8 +7,8 @@ Delivery loop: reproduce, implement, isolated tests, independent review, fix, co
 - [x] Browsing: image fit, media access, navigation, drive status, admin controls (isolated browser tests).
 - [x] People: threshold retrieval, face evidence, distinct-face AND, saved corrections, pagination (thresholds remain uncalibrated).
 - [x] Organization: optional events/tags/notes/dates, consented upload GPS, exact duplicate linking.
-- [ ] Scene search: OCR evidence exists for indexed photos; action and logo grounding await model evaluation and dataset.
-- [ ] Release: real-image face precision/recall evaluation, migration rehearsal, rollback evidence.
+- [x] Scene evidence foundation: bounded OCR indexing and an on-demand, selected-person region similarity check. Action and logo claims remain unverified.
+- [ ] Release accuracy: real-image face precision/recall evaluation needs a representative labeled identity set. Migration and restore rehearsals passed.
 
 ## Ownership
 - Coordinator: DB and API integration, metadata, review, commits.
@@ -28,5 +28,7 @@ Delivery loop: reproduce, implement, isolated tests, independent review, fix, co
 - Scene evidence queue with bounded capacity, job deduplication, cancellation, and candidate-scoped OCR search verified.
 - OCR text filtering runs before people-search pagination and reports that unindexed photos are excluded.
 - Live app served `/` and `/admin` with HTTP 200; anonymous `/api/drive/status` correctly returned 403. Identified SanDisk UUID `B02F-454F` was mounted and resolved to its photo folder.
-- Live model prewarm completed on CUDA. The local Tesseract OCR queue was exercised with isolated fixtures. No real-image face accuracy benchmark has been completed.
+- Live model prewarm completed on CUDA. The local Tesseract OCR queue was exercised with isolated fixtures. A small private hard-negative face audit found clear false positives at cosine 0.42; private gallery delivery and media authorization now require at least 0.65. The 16 labeled pairs are intentionally non-representative and cannot establish production precision or recall.
+- A read-only production snapshot rehearsal passed with 24,027 photos, 209,159 faces, 24,027 semantic vectors and SQLite integrity `ok` before migration and after restored-copy verification. Run `python -m tools.rehearse_migration --db data/mymulme.db` to repeat; it leaves the source DB untouched.
+- Full suite: 91 tests passed, including browser tests and administrator-only selected-person region evidence checks. Region similarity is ranking evidence, not action/logo verification. A live model run was deferred because the configured photo drive was disconnected at the final check.
 - Antigravity's final prompt asked for drive checking/mounting and log monitoring. The drive control now checks only the configured UUID; startup leaves mounting to the explicit admin control. Live logs have no new application exception after startup.

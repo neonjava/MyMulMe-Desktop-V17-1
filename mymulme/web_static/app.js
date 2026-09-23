@@ -861,6 +861,38 @@
         </div>
       `;
 
+      if (state.peopleQuery && Array.isArray(photo.matched_faces) && photo.matched_faces.length) {
+        const evidence = document.createElement('div');
+        evidence.className = 'card-person-evidence';
+        const status = document.createElement('span');
+        status.setAttribute('role', 'status');
+        status.textContent = 'Scene score describes the whole photo.';
+        evidence.append(status);
+        photo.matched_faces.forEach((match, index) => {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'mac-btn sm secondary';
+          button.textContent = `Check person ${index + 1}`;
+          button.addEventListener('click', async (event) => {
+            event.stopPropagation();
+            button.disabled = true;
+            status.textContent = 'Checking the selected person’s region…';
+            try {
+              const response = await fetch('/api/people/region-evidence', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ photo_id: photo.id, face_id: match.face_id, query: state.peopleQuery })
+              });
+              const result = await readJsonResponse(response);
+              if (!response.ok) throw new Error(result.detail || 'Region check failed');
+              status.textContent = `Person ${index + 1}: similarity ${result.scene_similarity.toFixed(2)} · ${result.ambiguous_region ? 'approximate crop' : 'person crop'} · not action proof`;
+            } catch (error) { status.textContent = error.message; }
+            finally { button.disabled = false; }
+          });
+          evidence.append(button);
+        });
+        card.append(evidence);
+      }
+
       const sceneBtn = card.querySelector('.card-scene-btn');
       if (sceneBtn) {
         sceneBtn.addEventListener('click', (e) => {
