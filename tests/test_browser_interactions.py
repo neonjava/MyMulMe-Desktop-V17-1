@@ -448,6 +448,11 @@ def test_uploaded_face_search_pages_beyond_first_hundred(isolated_web_server):
         driver.find_element(By.ID, "nextPageBtn").click()
         wait.until(lambda d: d.find_element(By.ID, "pageIndicator").text == "Page 2 of 3")
         assert len(driver.find_elements(By.CSS_SELECTOR, "#photoGrid .photo-card")) == 60
+        driver.find_element(By.ID, "startSlideshowBtn").click()
+        image_url = driver.find_element(By.ID, "slideshowImg").get_attribute("src")
+        assert "/api/photos/undefined/" not in image_url
+        assert "/api/photos/" in image_url and image_url.endswith("/file")
+        webdriver.ActionChains(driver).send_keys(Keys.ESCAPE).perform()
         driver.find_element(By.ID, "nextPageBtn").click()
         wait.until(lambda d: d.find_element(By.ID, "pageIndicator").text == "Page 3 of 3")
         assert len(driver.find_elements(By.CSS_SELECTOR, "#photoGrid .photo-card")) == 2
@@ -461,5 +466,9 @@ def test_uploaded_face_search_pages_beyond_first_hundred(isolated_web_server):
         driver.find_element(By.ID, "nextPageBtn").click()
         wait.until(lambda d: d.find_element(By.ID, "pageIndicator").text == "Page 2 of 3")
         assert len(driver.find_elements(By.CSS_SELECTOR, "#photoGrid .photo-card")) == 60
+        driver.find_element(By.ID, "startSlideshowBtn").click()
+        image_url = driver.find_element(By.ID, "slideshowImg").get_attribute("src")
+        assert "/api/photos/undefined/" not in image_url
+        assert "/api/photos/" in image_url and image_url.endswith("/file")
     finally:
         driver.quit()
