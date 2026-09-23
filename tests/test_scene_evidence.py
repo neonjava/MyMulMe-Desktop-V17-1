@@ -207,3 +207,39 @@ def test_change_during_extraction_does_not_publish(evidence_setup):
     service.process_next()
     assert service.get(job["id"])["state"] != "completed"
     assert service.search("Stanford", [photo_id]) == []
+
+
+def test_batch_indexes_only_selected_person_candidates(evidence_setup, monkeypatch):
+    import numpy as np
+    service, db, photo_id, _ = evidence_setup
+    with db._lock:
+        face_id = db.conn.execute("INSERT INTO faces(photo_id,face_no,embedding,dim) VALUES(?,?,?,?)",
+            (photo_id, 0, np.ones(2, dtype=np.float32).tobytes(), 2)).lastrowid
+
+    class CandidateSearch:
+        def people_search(self, references, *, page, page_size):
+            assert len(references) == 1
+            assert page_size == 200
+            return {"results": [{"id": photo_id}], "total": 1}
+
+    monkeypatch.setattr(wb, "get_db", lambda: db)
+    monkeypatch.setattr(wb, "get_searcher", lambda: CandidateSearch())
+    monkeypatch.setattr("mymulme.scene_evidence.SceneEvidenceService", lambda *args, **kwargs: service)
+    wb.app.dependency_overrides[wb.require_admin] = lambda: {"id": 1, "role": "admin"}
+    try:
+        client = TestClient(wb.app)
+        response = client.post("/api/scene-evidence/batch", json={"face_ids": [face_id], "limit": 25})
+        assert response.status_code == 200
+        batch = response.json()
+        assert batch["complete"] is True
+        assert batch["next_offset"] == 1
+        assert len(batch["jobs"]) == 1
+        job_id = batch["jobs"][0]["id"]
+        status = client.post("/api/scene-evidence/batch/status", json={"job_ids": [job_id]})
+        assert status.status_code == 200
+        cancelled = client.post("/api/scene-evidence/batch/cancel", json={"job_ids": [job_id]})
+        assert cancelled.json()["jobs"][0]["state"] == "cancelled"
+        assert client.post("/api/scene-evidence/batch", json={"face_ids": [face_id, face_id]}).status_code == 422
+        assert client.post("/api/scene-evidence/batch", json={"face_ids": [999]}).status_code == 404
+    finally:
+        wb.app.dependency_overrides.pop(wb.require_admin, None)

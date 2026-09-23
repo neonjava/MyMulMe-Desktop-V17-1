@@ -1271,6 +1271,63 @@
   }
   window.searchSelectedPeople = executePeopleSearch;
 
+  let ocrBatchRun = null;
+  async function postOcrBatch(path, payload) {
+    const response = await fetch(`/api/scene-evidence/${path}`, {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)
+    });
+    const data = await readJsonResponse(response);
+    if (!response.ok) throw new Error(data.detail || `Text indexing failed (${response.status})`);
+    return data;
+  }
+
+  async function indexSelectedPeopleText() {
+    const progress = document.getElementById('selectedTextProgress');
+    const start = document.getElementById('indexSelectedTextBtn');
+    const stop = document.getElementById('cancelSelectedTextBtn');
+    const faceIds = [...state.selectedFaceIds];
+    if (!faceIds.length) { progress.textContent = 'Select at least one face first.'; return; }
+    if (ocrBatchRun) return;
+    const run = {cancelled: false, ids: [], faceIds};
+    ocrBatchRun = run;
+    start.disabled = true;
+    stop.style.display = 'inline-flex';
+    let offset = 0;
+    try {
+      while (!run.cancelled) {
+        const batch = await postOcrBatch('batch', {face_ids: faceIds, offset, limit: 25});
+        run.ids = batch.jobs.map(job => job.id);
+        if (batch.next_offset === offset && !batch.queue_full) break;
+        if (batch.next_offset === offset && batch.queue_full) throw new Error('OCR queue is busy. Try again shortly.');
+        while (!run.cancelled && run.ids.length) {
+          const status = await postOcrBatch('batch/status', {job_ids: run.ids});
+          const done = status.jobs.filter(job => ['completed', 'failed', 'cancelled', 'unavailable'].includes(job.state)).length;
+          progress.textContent = `Checking visible text: ${offset + done} / ${batch.total} photos`;
+          if (done === run.ids.length) break;
+          await new Promise(resolve => setTimeout(resolve, 2000));
+        }
+        if (run.cancelled) break;
+        offset = batch.next_offset;
+        if (batch.complete) break;
+      }
+      progress.textContent = run.cancelled ? 'Text indexing stopped.' : `Text indexing finished for ${offset} photos. Search again to refresh matches.`;
+    } catch (error) {
+      progress.textContent = error.message || 'Text indexing stopped unexpectedly.';
+    } finally {
+      if (run.cancelled && run.ids.length) {
+        try { await postOcrBatch('batch/cancel', {job_ids: run.ids}); } catch (_) { /* queued work may have finished */ }
+      }
+      if (ocrBatchRun === run) ocrBatchRun = null;
+      start.disabled = false;
+      stop.style.display = 'none';
+    }
+  }
+
+  document.getElementById('indexSelectedTextBtn')?.addEventListener('click', indexSelectedPeopleText);
+  document.getElementById('cancelSelectedTextBtn')?.addEventListener('click', () => {
+    if (ocrBatchRun) ocrBatchRun.cancelled = true;
+  });
+
   async function executeFaceSearch(params) {
     if (params.face_id) {
       state.selectedFaceIds = new Set([params.face_id]);

@@ -192,6 +192,16 @@ class EvidenceSearchRequest(BaseModel):
     candidate_ids: list[int] = Field(max_length=5000)
 
 
+class EvidenceBatchRequest(BaseModel):
+    face_ids: list[int] = Field(min_length=1, max_length=8)
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=25, ge=1, le=25)
+
+
+class EvidenceBatchJobs(BaseModel):
+    job_ids: list[int] = Field(max_length=25)
+
+
 _service_lock = threading.Lock()
 _service = None
 
@@ -214,6 +224,53 @@ def create_scene_evidence_router():
     @router.post("/jobs")
     def enqueue(request: EvidenceJobRequest):
         return get_service().enqueue(request.photo_id, interactive=request.interactive)
+    @router.post("/batch")
+    def enqueue_batch(request: EvidenceBatchRequest):
+        # The caller supplies identities, never an unchecked list of photos. Reuse
+        # the exact person matcher so batches follow the same authorization and
+        # distinct-face rules as the search UI.
+        if len(set(request.face_ids)) != len(request.face_ids) or any(i <= 0 for i in request.face_ids):
+            raise HTTPException(422, "Select distinct positive face IDs")
+        import numpy as np
+        db = wb.get_db()
+        service = get_service()
+        if not service.available:
+            raise HTTPException(503, "Local OCR is unavailable; install Tesseract")
+        with db._lock:
+            references = []
+            for face_id in request.face_ids:
+                row = db.conn.execute("SELECT embedding,dim FROM faces WHERE id=?", (face_id,)).fetchone()
+                if row is None:
+                    raise HTTPException(404, "A selected face no longer exists; select it again")
+                references.append([np.frombuffer(row["embedding"], dtype=np.float32, count=row["dim"])])
+        result = wb.get_searcher().people_search(references, page=request.offset // 200 + 1,
+            page_size=200)
+        candidates = result["results"][request.offset % 200:request.offset % 200 + request.limit]
+        jobs = []
+        skipped = []
+        for item in candidates:
+            try:
+                jobs.append(service.enqueue(item["id"], interactive=False))
+            except HTTPException as exc:
+                if exc.status_code == 429:
+                    break
+                if exc.status_code in (404, 409):
+                    skipped.append(item["id"])
+                else:
+                    raise
+        processed = len(jobs) + len(skipped)
+        next_offset = request.offset + processed
+        return {"jobs": jobs, "skipped_photo_ids": skipped, "total": result["total"],
+                "next_offset": next_offset, "complete": next_offset >= result["total"],
+                "queue_full": processed < len(candidates), "scope": "selected_people"}
+    @router.post("/batch/status")
+    def batch_status(request: EvidenceBatchJobs):
+        service = get_service()
+        return {"jobs": [service.get(job_id) for job_id in request.job_ids]}
+    @router.post("/batch/cancel")
+    def batch_cancel(request: EvidenceBatchJobs):
+        service = get_service()
+        return {"jobs": [service.cancel(job_id) for job_id in request.job_ids]}
     @router.get("/jobs/{job_id}")
     def status(job_id: int):
         return get_service().get(job_id)
