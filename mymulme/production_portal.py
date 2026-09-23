@@ -504,7 +504,10 @@ def _build_matches(user_id: int) -> int:
     if not profiles:
         return 0
     vector = _decrypt_embedding(profiles[0])
-    hits = _wb().get_searcher().face_search(vector, k=5000)
+    # Approval must examine every catalog photo; a fixed top-K silently hid
+    # eligible photos from the participant gallery and its media authorization.
+    photo_count = int(_db().conn.execute("SELECT COUNT(*) FROM photos").fetchone()[0])
+    hits = _wb().get_searcher().face_search(vector, k=photo_count)
     threshold = PRIVATE_GALLERY_THRESHOLD
     best: dict[int, float] = {}
     for photo_id, score in hits:

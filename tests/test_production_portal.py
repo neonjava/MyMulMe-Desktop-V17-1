@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+from types import SimpleNamespace
 from pathlib import Path
 
 import numpy as np
@@ -25,6 +26,25 @@ def _capture_form(challenge: dict, colors=None):
     }
     portal._challenges[challenge["challenge_id"]]["verified_poses"] = ["forward", "right", "left"]
     return data, files
+
+
+def test_approval_scans_all_photos_not_fixed_top_five_thousand(monkeypatch):
+    saved = []
+    class FakeDb:
+        conn = SimpleNamespace(execute=lambda *_: SimpleNamespace(fetchone=lambda: [6001]))
+        def biometric_profiles(self, unused):
+            return [{"user_id": 4}]
+        def replace_user_matches(self, user_id, matches):
+            saved.extend(matches)
+    class FakeSearch:
+        def face_search(self, vector, k):
+            assert k == 6001
+            return [(6001, .81), (1, .40)]
+    monkeypatch.setattr(portal, "_db", lambda: FakeDb())
+    monkeypatch.setattr(portal, "_wb", lambda: SimpleNamespace(get_searcher=lambda: FakeSearch()))
+    monkeypatch.setattr(portal, "_decrypt_embedding", lambda profile: np.array([1, 0], dtype=np.float32))
+    assert portal._build_matches(4) == 1
+    assert saved == [(6001, .81)]
 
 
 def test_private_registration_approval_face_login_and_gallery(isolated_app, monkeypatch):
