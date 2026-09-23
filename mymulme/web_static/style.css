@@ -3398,6 +3398,17 @@ body.macos-theme {
 .photo-card.selected { border-color: #3563ef; box-shadow: 0 0 0 3px rgba(53, 99, 239, .18); }
 
 /* Search source cards keep the selected photo, action, and explanation together. */
+[hidden] { display: none !important; }
+.people-face-picker { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.people-face-option { display: inline-flex; align-items: center; gap: 7px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 9px; cursor: pointer; background: var(--surface, #fff); }
+.people-face-option:has(input:checked) { background: var(--blue-soft); border-color: var(--blue); }
+.people-face-option input { accent-color: var(--blue); }
+.people-face-crop { display: inline-block; width: 40px; height: 40px; border-radius: 8px; background-repeat: no-repeat; background-color: var(--blue-soft); }
+.people-selection-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; color: var(--muted); font-size: 12px; }
+.scene-canvas-container { min-height: 0; flex: 1; }
+.scene-main-img { flex-shrink: 0; }
+.scene-info-pill { max-width: calc(100% - 24px); overflow: hidden; text-overflow: ellipsis; }
+.mode-tab:focus-visible, .mode-tab-mini:focus-visible, .people-face-option:focus-within { outline: 2px solid var(--blue); outline-offset: 3px; }
 .search-controls-panel { container-type: inline-size; }
 .face-search-options { max-width: 1180px; margin-inline: auto; }
 .face-mode-tabs { gap: 4px; width: fit-content; padding: 4px; margin-bottom: 12px; background: #eaf0fb; border-radius: 11px; }

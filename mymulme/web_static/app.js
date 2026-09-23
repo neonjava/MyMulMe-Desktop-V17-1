@@ -16,6 +16,9 @@
     hasNotes: null,
     selectedId: null,
     selectedIds: new Set(),
+    selectedFaceIds: new Set(),
+    referenceFaces: [],
+    peopleQuery: null,
     driveMounted: false,
     hybridSelectedFace: null, // { photo_id, face_id, name }
     hybridTargetMode: 'upload', // 'upload' or 'library'
@@ -311,6 +314,8 @@
     const diagnosticsNav = document.querySelector('[data-view="diagnostics"]');
     const approvalsLink = document.getElementById('userApprovalsLink');
     if (approvalsLink) approvalsLink.style.display = u && u.role === 'admin' ? 'inline-flex' : 'none';
+    const checkDriveBtn = document.getElementById('checkDriveBtn');
+    if (checkDriveBtn) checkDriveBtn.style.display = u && u.role === 'admin' ? 'inline-flex' : 'none';
 
     if (u) {
       elements.userProfileName.textContent = u.full_name || u.username;
@@ -706,10 +711,31 @@
   }
 
   // --- Status & Diagnostics ---
+  document.getElementById('checkDriveBtn')?.addEventListener('click', async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    button.textContent = 'Checking…';
+    try {
+      let result = await api('/api/drive/status');
+      if (!result.mounted && result.can_mount) result = await api('/api/drive/mount', {method: 'POST'});
+      await checkStatus();
+      elements.driveStatusPill.title = result.message;
+      button.textContent = result.mounted ? 'Drive ready' : 'Retry drive';
+      if (!result.mounted) alert(result.message);
+      if (result.mounted) document.querySelectorAll('img').forEach(img => {
+        if (img.src.includes('/api/photos/')) img.src = img.src.split('?')[0] + '?refresh=' + Date.now();
+      });
+    } catch (error) {
+      button.textContent = 'Retry drive';
+      elements.driveStatusPill.title = error.message;
+      alert(error.message);
+    } finally { button.disabled = false; }
+  });
   async function checkStatus() {
     try {
       const data = await api('/api/status');
       state.driveMounted = data.external_drive.mounted;
+      elements.driveStatusPill.title = data.external_drive.message || data.external_drive.path;
       elements.totalPhotosCount.textContent = Number(data.database.total_photos).toLocaleString();
 
       if (state.driveMounted) {
@@ -807,7 +833,9 @@
       card.dataset.id = photo.id;
 
       let scoreBadge = '';
-      if (photo.score !== undefined) {
+      if (photo.tier) {
+        scoreBadge = `<span class="card-score-badge">${escapeHtml(photo.tier === 'high_confidence' ? 'Strong similarity · review' : photo.tier === 'confirmed' ? 'Confirmed' : 'Possible match')}</span>`;
+      } else if (photo.score !== undefined) {
         scoreBadge = `<span class="card-score-badge">${(photo.score * 100).toFixed(1)}%</span>`;
       } else if (photo.total_score !== undefined) {
         scoreBadge = `<span class="card-score-badge">Match: ${photo.total_score.toFixed(2)}</span>`;
@@ -992,7 +1020,7 @@
       if (faceReferenceThumb) faceReferenceThumb.src = data.thumb_url;
       if (faceReferenceDetail) {
         faceReferenceDetail.textContent = data.faces.length
-          ? `${data.faces.length} face${data.faces.length === 1 ? '' : 's'} detected · search uses the primary face. For another face, use Find Matching in the Inspector.`
+          ? `${data.faces.length} faces detected · choose each person below. All selected people must appear together.`
           : 'No indexed face found in this photo. Select another photo.';
       }
       const multiSelectedFaceDisplay = document.getElementById('multiSelectedFaceDisplay');
@@ -1000,7 +1028,7 @@
       const multiSelectedFaceThumb = document.getElementById('multiSelectedFaceThumb');
       if (multiSelectedFaceDisplay) multiSelectedFaceDisplay.textContent = data.filename;
       if (multiSelectedFaceMeta) multiSelectedFaceMeta.textContent = data.faces.length
-        ? `${data.faces.length} face${data.faces.length === 1 ? '' : 's'} detected · primary face selected`
+        ? `${data.faces.length} faces detected · select people below`
         : 'No indexed face found in this photo.';
       if (multiSelectedFaceThumb) {
         multiSelectedFaceThumb.src = data.thumb_url;
@@ -1009,11 +1037,13 @@
       if (elements.searchSelectedFaceBtn) {
         if (data.faces.length > 0) {
           if (elements.searchSelectedFaceBtn) elements.searchSelectedFaceBtn.style.display =  'inline-flex';
-          elements.searchSelectedFaceBtn.textContent = 'Find primary face';
+          elements.searchSelectedFaceBtn.textContent = 'Find selected people';
         } else {
           if (elements.searchSelectedFaceBtn) elements.searchSelectedFaceBtn.style.display =  'none';
         }
       }
+      state.referenceFaces = data.faces.map(face => ({ ...face, photo_id: photoId, thumb_url: data.thumb_url, width: data.width, height: data.height }));
+      renderPeoplePicker();
 
     } catch (err) {
       console.error('Could not load photo detail:', err);
@@ -1155,7 +1185,98 @@
     }
   }
 
+  function renderPeoplePicker() {
+    ['peopleFacePicker', 'hybridPeopleFacePicker'].forEach(id => {
+      const picker = document.getElementById(id);
+      if (!picker) return;
+      picker.replaceChildren();
+      state.referenceFaces.forEach((face, index) => {
+        const label = document.createElement('label');
+        label.className = 'people-face-option';
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.checked = state.selectedFaceIds.has(face.face_id);
+        checkbox.disabled = !checkbox.checked && state.selectedFaceIds.size >= 8;
+        checkbox.addEventListener('change', () => {
+          if (checkbox.checked) state.selectedFaceIds.add(face.face_id);
+          else state.selectedFaceIds.delete(face.face_id);
+          renderPeoplePicker();
+        });
+        label.append(checkbox);
+        if (face.bbox && face.width && face.height && face.thumb_url) {
+          const [left, top, right, bottom] = face.bbox;
+          const side = Math.max(right - left, bottom - top) * 1.3;
+          if (side > 0) {
+            const crop = document.createElement('span');
+            crop.className = 'people-face-crop';
+            crop.style.backgroundImage = `url("${face.thumb_url.replaceAll('"', '%22')}")`;
+            crop.style.backgroundSize = `${face.width * 40 / side}px ${face.height * 40 / side}px`;
+            crop.style.backgroundPosition = `${-((left + right - side) / 2) * 40 / side}px ${-((top + bottom - side) / 2) * 40 / side}px`;
+            label.append(crop);
+          }
+        }
+        label.append(document.createTextNode(`Face ${index + 1}`));
+        picker.append(label);
+      });
+    });
+    const count = state.selectedFaceIds.size;
+    const summary = document.getElementById('peopleSelectionSummary');
+    if (summary) {
+      summary.replaceChildren(document.createTextNode(count ? `${count} selected · all must appear in the same photo. ` : 'Select faces above. Selections stay when you open another photo.'));
+      if (count) {
+        const clear = document.createElement('button');
+        clear.className = 'mac-btn sm';
+        clear.textContent = 'Clear people';
+        clear.addEventListener('click', () => { state.selectedFaceIds.clear(); renderPeoplePicker(); });
+        summary.append(clear);
+      }
+    }
+    if (elements.searchSelectedFaceBtn) {
+      elements.searchSelectedFaceBtn.disabled = !count;
+      elements.searchSelectedFaceBtn.style.display = 'inline-flex';
+    }
+  }
+
+  async function executePeopleSearch(page = 1, query = '', ocrQuery = '') {
+    if (!state.selectedFaceIds.size) return;
+    const request = { face_ids: [...state.selectedFaceIds], page, page_size: state.pageSize, query, ocr_query: ocrQuery };
+    if (searchAbortController) searchAbortController.abort();
+    searchAbortController = new AbortController();
+    const stopLoading = showSearchLoading('Finding selected people', 'Checking indexed faces across your library…');
+    try {
+      const response = await fetch('/api/people/search', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(request), signal: searchAbortController.signal });
+      const data = await readJsonResponse(response);
+      if (!response.ok) throw new Error(data.detail || 'People search failed');
+
+      let results = data.results || [];
+      let total = data.total;
+      let ocrNote = '';
+
+      if (ocrQuery) ocrNote = ` · Indexed visible text: "${ocrQuery}" · unindexed photos excluded`;
+
+      state.peopleQuery = query;
+      state.peopleOcrQuery = ocrQuery;
+      state.page = data.page;
+      state.totalCount = total;
+      state.totalPages = Math.max(1, Math.ceil(total / state.pageSize));
+      renderPhotos(results);
+      updateToolbarStats();
+      elements.paginationBar.style.display = 'flex';
+      elements.searchInfoBar.style.display = 'flex';
+      elements.searchInfoText.textContent = `${total} qualifying photos · ${request.face_ids.length} selected people · automated matches need review${query ? ' · scene applies to whole photo' : ''}${ocrNote}`;
+      elements.viewSubtitle.textContent = `${total} photos`;
+    } catch (error) {
+      if (error.name !== 'AbortError') showEmptyState('People search unavailable', error.message);
+    } finally { stopLoading(); }
+  }
+  window.searchSelectedPeople = executePeopleSearch;
+
   async function executeFaceSearch(params) {
+    if (params.face_id) {
+      state.selectedFaceIds = new Set([params.face_id]);
+      renderPeoplePicker();
+      return executePeopleSearch();
+    }
     if (searchAbortController) searchAbortController.abort();
     searchAbortController = new AbortController();
 
@@ -2259,14 +2380,14 @@
     if (elements.prevPageBtn) elements.prevPageBtn.addEventListener('click', () => {
       if (state.page > 1) {
         state.page--;
-        loadPhotos();
+        if (state.peopleQuery !== null) executePeopleSearch(state.page, state.peopleQuery, state.peopleOcrQuery || ''); else loadPhotos();
       }
     });
 
     if (elements.nextPageBtn) elements.nextPageBtn.addEventListener('click', () => {
       if (state.page < state.totalPages) {
         state.page++;
-        loadPhotos();
+        if (state.peopleQuery !== null) executePeopleSearch(state.page, state.peopleQuery, state.peopleOcrQuery || ''); else loadPhotos();
       }
     });
 
@@ -2626,9 +2747,7 @@
     // Face Library direct search button
     if (elements.searchSelectedFaceBtn) {
       if (elements.searchSelectedFaceBtn) elements.searchSelectedFaceBtn.addEventListener('click', () => {
-        if (state.selectedId) {
-          executeFaceSearch({ photo_id: state.selectedId });
-        }
+        executePeopleSearch();
       });
     }
 
@@ -2751,6 +2870,7 @@
 
   // --- View Switcher ---
   function switchView(viewName) {
+    state.peopleQuery = null;
     state.view = viewName;
     state.page = 1;
     if (state.indexingTimer) {
@@ -2937,6 +3057,11 @@ document.addEventListener("DOMContentLoaded", () => {
         runHybridSearchBtn.addEventListener('click', async () => {
             const formData = new FormData();
             const query = hybridSemanticQueryInput ? hybridSemanticQueryInput.value.trim() : '';
+            const ocrQuery = document.getElementById('hybridOcrQueryInput')?.value.trim() || '';
+            if (multiModeLibraryBtn?.classList.contains('active')) {
+                await window.searchSelectedPeople(1, query, ocrQuery);
+                return;
+            }
             let hasFace = false;
 
             if (multiModeUploadBtn && multiModeUploadBtn.classList.contains('active') && multiFaceFileInput && multiFaceFileInput.files[0]) {
