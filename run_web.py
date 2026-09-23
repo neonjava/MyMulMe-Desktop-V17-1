@@ -10,10 +10,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-# Always use the project environment, including when invoked with system Python.
+# Always use the project environment when launched as a program.
 project_python = PROJECT_ROOT / ".venv" / "bin" / "python"
-if project_python.exists() and Path(sys.prefix).resolve() != (PROJECT_ROOT / ".venv").resolve():
-    os.execv(str(project_python), [str(project_python), str(Path(__file__).resolve()), *sys.argv[1:]])
 
 from mymulme.config import APP_NAME, APP_VERSION, WEB_HOST, WEB_PORT, is_external_drive_mounted, DB_PATH, DATA_DIR
 from mymulme.logging_config import LOGGER, install_exception_hook
@@ -21,6 +19,8 @@ import uvicorn
 
 
 def main():
+    if project_python.exists() and Path(sys.prefix).resolve() != (PROJECT_ROOT / ".venv").resolve():
+        os.execv(str(project_python), [str(project_python), str(Path(__file__).resolve()), *sys.argv[1:]])
     parser = argparse.ArgumentParser(description=f"{APP_NAME} Web Server v{APP_VERSION}")
     parser.add_argument("--host", default=WEB_HOST, help=f"Host address to bind (default: {WEB_HOST})")
     parser.add_argument("--port", type=int, default=WEB_PORT, help=f"Port number to listen on (default: {WEB_PORT})")
@@ -34,30 +34,31 @@ def main():
     run_dir = DATA_DIR / "run"
     run_dir.mkdir(parents=True, exist_ok=True)
     pid_file = run_dir / "mymulme-web.pid"
-    if pid_file.exists():
+    for _ in range(3):
         try:
-            old_pid = int(pid_file.read_text().strip())
-            if old_pid != os.getpid():
-                try:
-                    os.kill(old_pid, 0)
-                    is_active = True
-                    try:
-                        import psutil
-                        p = psutil.Process(old_pid)
-                        cmd = " ".join(p.cmdline())
-                        if "run_web.py" not in cmd and "mymulme" not in cmd:
-                            is_active = False
-                    except Exception:
-                        pass
-                    if is_active:
-                        print(f"Error: MyMulMe Web Server is already running with PID {old_pid}.", file=sys.stderr)
-                        print("Use './run.sh stop-web' to stop the existing server first.", file=sys.stderr)
-                        sys.exit(1)
-                except OSError:
-                    pass
-        except (ValueError, IOError):
-            pass
-    pid_file.write_text(str(os.getpid()))
+            descriptor = os.open(pid_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(descriptor, "w") as handle:
+                handle.write(str(os.getpid()))
+            break
+        except FileExistsError:
+            old_pid = None
+            try:
+                old_pid = int(pid_file.read_text().strip())
+                os.kill(old_pid, 0)
+                import psutil
+                command = " ".join(psutil.Process(old_pid).cmdline())
+                if "run_web.py" in command or "mymulme" in command:
+                    print(f"Error: MyMulMe Web Server is already running with PID {old_pid}.", file=sys.stderr)
+                    sys.exit(1)
+            except (ValueError, OSError, ImportError):
+                pass
+            try:
+                if old_pid is not None and pid_file.read_text().strip() == str(old_pid):
+                    pid_file.unlink()
+            except FileNotFoundError:
+                pass
+    else:
+        raise RuntimeError("Could not claim the web server PID file")
 
     print("=" * 72)
     print(f"  {APP_NAME} Web Server v{APP_VERSION}")
@@ -79,7 +80,7 @@ def main():
             log_level="info",
         )
     finally:
-        if pid_file.exists():
+        if pid_file.exists() and pid_file.read_text().strip() == str(os.getpid()):
             try:
                 pid_file.unlink()
             except Exception:

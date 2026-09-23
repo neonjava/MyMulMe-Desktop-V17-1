@@ -9,12 +9,60 @@ EXTERNAL_DRIVE_ROOT = Path("/run/media/neonjava/neonjava")
 EXTERNAL_PHOTO_DIR = EXTERNAL_DRIVE_ROOT / "MyMulMe"
 EXTERNAL_CACHE = EXTERNAL_DRIVE_ROOT / ".mymulme-model-cache"
 
+
+def find_external_photo_dir() -> Path:
+    """Locate the configured volume's photo folder without changing global paths."""
+    configured = os.environ.get("MYMULME_PHOTO_DIR")
+    if configured:
+        return Path(configured).expanduser()
+    from .storage import mounted_photo_dir
+    mounted = mounted_photo_dir()
+    if mounted is not None:
+        return mounted
+    return EXTERNAL_PHOTO_DIR
+
+
 def is_external_drive_mounted() -> bool:
     """Check if the external drive with original photos is currently mounted."""
     try:
-        return EXTERNAL_PHOTO_DIR.exists() and EXTERNAL_PHOTO_DIR.is_dir()
+        configured = os.environ.get("MYMULME_PHOTO_DIR")
+        from .storage import mounted_photo_dir
+        photo_dir = Path(configured).expanduser() if configured else mounted_photo_dir()
+        return photo_dir is not None and photo_dir.is_dir()
     except (OSError, PermissionError):
         return False
+
+
+def mount_external_drive() -> tuple[bool, str]:
+    """Attempt to mount the external photo drive via udisksctl. Returns (success, message)."""
+    if is_external_drive_mounted():
+        return True, f"Photos are available at {find_external_photo_dir()}"
+
+    import shutil
+    import subprocess
+
+    udisksctl = shutil.which("udisksctl")
+    from .storage import configured_device
+    candidates = [str(configured_device())]
+    last_err = ""
+    if udisksctl:
+        for dev in candidates:
+            if Path(dev).exists():
+                try:
+                    res = subprocess.run([udisksctl, "mount", "--no-user-interaction", "-b", dev],
+                                         capture_output=True, text=True, timeout=10)
+                    if res.returncode == 0 or "AlreadyMounted" in res.stderr:
+                        if is_external_drive_mounted():
+                            return True, f"Photos are available at {find_external_photo_dir()}"
+                    if res.stderr:
+                        last_err = res.stderr.strip()
+                except Exception as e:
+                    last_err = str(e)
+
+    if is_external_drive_mounted():
+        return True, f"Photos are available at {find_external_photo_dir()}"
+
+    return False, last_err or "Drive could not be mounted. Please ensure the USB drive is connected."
 
 def resolve_model_cache_dir() -> Path:
     """Resolve the effective model cache directory across env vars, external drive, and local disk."""
