@@ -19,6 +19,7 @@
     selectedFaceIds: new Set(),
     referenceFaces: [],
     peopleQuery: null,
+    peopleReferenceToken: null,
     driveMounted: false,
     hybridSelectedFace: null, // { photo_id, face_id, name }
     hybridTargetMode: 'upload', // 'upload' or 'library'
@@ -1269,9 +1270,11 @@
     }
   }
 
-  async function executePeopleSearch(page = 1, query = '', ocrQuery = '') {
-    if (!state.selectedFaceIds.size) return;
-    const request = { face_ids: [...state.selectedFaceIds], page, page_size: state.pageSize, query, ocr_query: ocrQuery };
+  async function executePeopleSearch(page = 1, query = '', ocrQuery = '', referenceToken = null) {
+    const activeToken = page > 1 ? state.peopleReferenceToken : referenceToken;
+    if (!activeToken && !state.selectedFaceIds.size) throw new Error('Choose at least one detected face first');
+    const request = { face_ids: activeToken ? [] : [...state.selectedFaceIds],
+      reference_token: activeToken, page, page_size: state.pageSize, query, ocr_query: ocrQuery };
     if (searchAbortController) searchAbortController.abort();
     searchAbortController = new AbortController();
     const stopLoading = showSearchLoading('Finding selected people', 'Checking indexed faces across your library…');
@@ -1288,6 +1291,7 @@
 
       state.peopleQuery = query;
       state.peopleOcrQuery = ocrQuery;
+      state.peopleReferenceToken = activeToken;
       state.page = data.page;
       state.totalCount = total;
       state.totalPages = Math.max(1, Math.ceil(total / state.pageSize));
@@ -1295,13 +1299,23 @@
       updateToolbarStats();
       elements.paginationBar.style.display = 'flex';
       elements.searchInfoBar.style.display = 'flex';
-      elements.searchInfoText.textContent = `${total} qualifying photos · ${request.face_ids.length} selected people · automated matches need review${query ? ' · scene applies to whole photo' : ''}${ocrNote}`;
+      elements.searchInfoText.textContent = `${total} qualifying photos · ${activeToken ? 'uploaded person' : `${request.face_ids.length} selected people`} · automated face matches are not guaranteed${query ? ' · whole-photo scene filter' : ''}${ocrNote}`;
       elements.viewSubtitle.textContent = `${total} photos`;
     } catch (error) {
       if (error.name !== 'AbortError') showEmptyState('People search unavailable', error.message);
     } finally { stopLoading(); }
   }
   window.searchSelectedPeople = executePeopleSearch;
+
+  window.searchUploadedPerson = async (file, query = '', ocrQuery = '') => {
+    if (!file) throw new Error('Choose a portrait first');
+    const form = new FormData();
+    form.append('file', file);
+    const response = await fetch('/api/people/upload-reference', { method: 'POST', body: form });
+    const data = await readJsonResponse(response);
+    if (!response.ok) throw new Error(data.detail || 'Could not detect the reference face');
+    await executePeopleSearch(1, query, ocrQuery, data.reference_token);
+  };
 
   let ocrBatchRun = null;
   async function postOcrBatch(path, payload) {
@@ -1361,181 +1375,10 @@
   });
 
   async function executeFaceSearch(params) {
-    if (params.face_id) {
-      state.selectedFaceIds = new Set([params.face_id]);
-      renderPeoplePicker();
-      return executePeopleSearch();
-    }
-    if (searchAbortController) searchAbortController.abort();
-    searchAbortController = new AbortController();
-
-    if (elements.galleryEmptyState) elements.galleryEmptyState.style.display =  'none';
-    const stopLoading = showSearchLoading(
-      'Searching Face Identity',
-      'Comparing 512-dimensional facial recognition vectors across 209,159 detected faces...'
-    );
-
-    try {
-      const res = await fetch('/api/search/face', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...params, k: 100 }),
-        signal: searchAbortController.signal,
-      });
-      if (!res.ok) {
-        let msg = `HTTP ${res.status}`;
-        try {
-          const err = await readJsonResponse(res);
-          msg = err.detail || msg;
-        } catch (_) {
-          try {
-            const txt = await res.text();
-            if (txt) msg = txt;
-          } catch (_) {}
-        }
-        throw new Error(msg);
-      }
-      const data = await readJsonResponse(res);
-
-      state.totalCount = data.count;
-      state.totalPages = 1;
-      if (elements.paginationBar) elements.paginationBar.style.display =  'none';
-
-      elements.viewTitle.textContent = 'Face Search Matches';
-      elements.viewSubtitle.textContent = `${data.count} photos found`;
-      if (elements.searchInfoBar) elements.searchInfoBar.style.display =  'flex';
-      elements.searchInfoText.textContent = `Found ${data.count} photos containing this face identity`;
-
-      renderPhotos(data.results);
-    } catch (err) {
-      if (err.name === 'AbortError') return;
-      showEmptyState('Face Search Error', err.message);
-    } finally {
-      stopLoading();
-    }
-  }
-
-  async function executeHybridSearch(query, beta) {
-    if (!query.trim()) {
-      alert('Please enter a semantic text prompt for hybrid search.');
-      return;
-    }
-
-    if (searchAbortController) searchAbortController.abort();
-    searchAbortController = new AbortController();
-
-    if (elements.galleryEmptyState) elements.galleryEmptyState.style.display =  'none';
-
-    if (state.hybridTargetMode === 'upload') {
-      if (!state.hybridUploadedFile) {
-        alert('Please upload a targeted photo for face identity, or switch to "Select From Library".');
-        return;
-      }
-
-      const stopLoading = showSearchLoading(
-        'Running Hybrid Search (Text + Uploaded Target Face)',
-        `Extracting target face and fusing with text concept "${query}" (β=${beta})...`
-      );
-
-      const formData = new FormData();
-      formData.append('file', state.hybridUploadedFile);
-      formData.append('query', query.trim());
-      formData.append('beta', String(beta));
-      formData.append('k', '100');
-
-      try {
-        const res = await fetch('/api/search/hybrid-upload', {
-          method: 'POST',
-          body: formData,
-          signal: searchAbortController.signal,
-        });
-        if (!res.ok) {
-          let msg = `HTTP ${res.status}`;
-          try {
-            const err = await readJsonResponse(res);
-            msg = err.detail || msg;
-          } catch (_) {
-            try {
-              const txt = await res.text();
-              if (txt) msg = txt;
-            } catch (_) {}
-          }
-          throw new Error(msg);
-        }
-        const data = await readJsonResponse(res);
-
-        state.totalCount = data.count;
-        state.totalPages = 1;
-        if (elements.paginationBar) elements.paginationBar.style.display =  'none';
-
-        elements.viewTitle.textContent = `Hybrid: "${query}" + Uploaded Target`;
-        elements.viewSubtitle.textContent = `${data.count} balanced matches (β=${beta})`;
-        if (elements.searchInfoBar) elements.searchInfoBar.style.display =  'flex';
-        elements.searchInfoText.textContent = `Hybrid results: "${query}" + Uploaded Target (${escapeHtml(state.hybridUploadedFile.name)}, β=${beta})`;
-
-        renderPhotos(data.results);
-      } catch (err) {
-        if (err.name === 'AbortError') return;
-        showEmptyState('Hybrid Search Error', err.message);
-      } finally {
-        stopLoading();
-      }
-    } else {
-      // Library face selection mode
-      if (!state.hybridSelectedFace) {
-        alert('Please select a target face from the library first.');
-        return;
-      }
-
-      const stopLoading = showSearchLoading(
-        'Running Hybrid Search (Text + Library Face)',
-        `Fusing text concept "${query}" with selected face identity across 24,027 photos (β=${beta})...`
-      );
-
-      try {
-        const res = await fetch('/api/search/hybrid', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            query: query.trim(),
-            face_id: state.hybridSelectedFace.face_id,
-            beta: parseFloat(beta),
-            k: 100,
-          }),
-          signal: searchAbortController.signal,
-        });
-        if (!res.ok) {
-          let msg = `HTTP ${res.status}`;
-          try {
-            const err = await readJsonResponse(res);
-            msg = err.detail || msg;
-          } catch (_) {
-            try {
-              const txt = await res.text();
-              if (txt) msg = txt;
-            } catch (_) {}
-          }
-          throw new Error(msg);
-        }
-        const data = await readJsonResponse(res);
-
-        state.totalCount = data.count;
-        state.totalPages = 1;
-        if (elements.paginationBar) elements.paginationBar.style.display =  'none';
-
-        elements.viewTitle.textContent = `Hybrid: "${query}" + Face`;
-        elements.viewSubtitle.textContent = `${data.count} balanced matches (β=${beta})`;
-        if (elements.searchInfoBar) elements.searchInfoBar.style.display =  'flex';
-        elements.searchInfoText.textContent = `Hybrid results: Text + Target Face (S_final = S_sem + ${beta} * S_face)`;
-
-        renderPhotos(data.results);
-      } catch (err) {
-        if (err.name === 'AbortError') return;
-        showEmptyState('Hybrid Search Error', err.message);
-      } finally {
-        stopLoading();
-      }
-    }
+    if (!params.face_id) throw new Error('Choose a detected face first');
+    state.selectedFaceIds = new Set([params.face_id]);
+    renderPeoplePicker();
+    return executePeopleSearch();
   }
 
   // --- Indexing Manager ---
@@ -2697,38 +2540,13 @@
     if(elements.runFaceUploadBtn) if (elements.runFaceUploadBtn) elements.runFaceUploadBtn.addEventListener('click', async () => {
       const file = elements.faceFileInput.files[0];
       if (!file) return;
-
-      const formData = new FormData();
-      formData.append('file', file);
-      formData.append('k', '100');
-
-      if (elements.galleryEmptyState) elements.galleryEmptyState.style.display =  'none';
-      elements.photoGrid.innerHTML = '<div class="empty-state"><p>Detecting face & searching library...</p></div>';
-
+      elements.runFaceUploadBtn.disabled = true;
       try {
-        const res = await fetch('/api/search/face-upload', {
-          method: 'POST',
-          body: formData,
-        });
-        if (!res.ok) {
-          let msg = 'Face search failed';
-          try {
-            const err = await readJsonResponse(res);
-            msg = err.detail || msg;
-          } catch (_) {
-            try {
-              const txt = await res.text();
-              if (txt) msg = txt;
-            } catch (_) {}
-          }
-          throw new Error(msg);
-        }
-        const data = await readJsonResponse(res);
-        elements.viewTitle.textContent = 'Uploaded Face Matches';
-        elements.viewSubtitle.textContent = `${data.count} matches found`;
-        renderPhotos(data.results);
+        await window.searchUploadedPerson(file);
       } catch (err) {
         showEmptyState('Face Upload Error', err.message);
+      } finally {
+        elements.runFaceUploadBtn.disabled = false;
       }
     });
 
@@ -2821,10 +2639,6 @@
       } else {
         alert('Please select a photo in the grid first.');
       }
-    });
-
-    if(elements.runHybridSearchBtn) if (elements.runHybridSearchBtn) elements.runHybridSearchBtn.addEventListener('click', () => {
-      executeHybridSearch(elements.hybridQueryInput.value, elements.hybridBetaSlider.value);
     });
 
     if (elements.hybridQueryInput) elements.hybridQueryInput.addEventListener('keydown', (e) => {
@@ -2960,6 +2774,7 @@
   // --- View Switcher ---
   function switchView(viewName) {
     state.peopleQuery = null;
+    state.peopleReferenceToken = null;
     state.view = viewName;
     state.page = 1;
     if (state.indexingTimer) {
@@ -3088,7 +2903,6 @@ document.addEventListener("DOMContentLoaded", () => {
     const hybridSemanticQueryInput = document.getElementById("hybridSemanticQueryInput");
     const runHybridSearchBtn = document.getElementById("runHybridSearchBtn");
     const cancelHybridSearchBtn = document.getElementById("cancelHybridSearchBtn");
-    let activeSearchController = null;
 
     // Toggle between Upload person and Use selected photo
     if (multiModeUploadBtn && multiModeLibraryBtn) {
@@ -3144,92 +2958,25 @@ document.addEventListener("DOMContentLoaded", () => {
     // Run Hybrid Search
     if (runHybridSearchBtn) {
         runHybridSearchBtn.addEventListener('click', async () => {
-            const formData = new FormData();
             const query = hybridSemanticQueryInput ? hybridSemanticQueryInput.value.trim() : '';
             const ocrQuery = document.getElementById('hybridOcrQueryInput')?.value.trim() || '';
-            if (multiModeLibraryBtn?.classList.contains('active')) {
-                await window.searchSelectedPeople(1, query, ocrQuery);
-                return;
-            }
-            let hasFace = false;
-
-            if (multiModeUploadBtn && multiModeUploadBtn.classList.contains('active') && multiFaceFileInput && multiFaceFileInput.files[0]) {
-                formData.append("face_upload", multiFaceFileInput.files[0]);
-                hasFace = true;
-            } else if (multiModeLibraryBtn && multiModeLibraryBtn.classList.contains('active') && window.mymulmeSelectedPhotoId) {
-                formData.append('face_photo_id', String(window.mymulmeSelectedPhotoId));
-                hasFace = true;
-            }
-
-            if (query) {
-                formData.append("query", query);
-            }
-            // Hybrid face searches should not silently stop at the small
-            // default page size; the gallery can paginate the returned set.
-            formData.append("k", "1000");
-
-            if (!hasFace && !query) {
-                if (hybridSemanticQueryInput) hybridSemanticQueryInput.focus();
-                return;
-            }
-
             try {
-                activeSearchController?.abort();
-                activeSearchController = new AbortController();
                 runHybridSearchBtn.disabled = true;
                 runHybridSearchBtn.textContent = 'Searching…';
-
-                const resp = await fetch('/api/search/multi', {
-                    method: 'POST',
-                    body: formData,
-                    signal: activeSearchController.signal
-                });
-
-                if (!resp.ok) {
-                    const message = await resp.text();
-                    throw new Error(message || `Search failed (${resp.status})`);
+                if (multiModeLibraryBtn?.classList.contains('active')) {
+                    await window.searchSelectedPeople(1, query, ocrQuery);
+                } else if (multiFaceFileInput?.files[0]) {
+                    await window.searchUploadedPerson(multiFaceFileInput.files[0], query, ocrQuery);
+                } else {
+                    throw new Error('Choose a person photo before searching');
                 }
-
-                const data = await resp.json();
-                if (!data || !Array.isArray(data.results)) {
-                    throw new Error('The search service returned an invalid result. Please try again.');
-                }
-                let label = "Hybrid Search Results";
-                if (hasFace && query) {
-                    label = `Hybrid Search: Face + "${query}"`;
-                } else if (query) {
-                    label = `Semantic Search: "${query}"`;
-                } else if (hasFace) {
-                    label = "Face Search Results";
-                }
-
-                window.renderPhotos(data.results, label);
-
-                const infoBar = document.getElementById("searchInfoBar");
-                const infoText = document.getElementById("searchInfoText");
-                if (infoBar) infoBar.style.display = "flex";
-                if (infoText) {
-                    if (hasFace && query) {
-                        infoText.textContent = `Found ${data.results.length} photos of person matching "${query}"`;
-                    } else if (query) {
-                        infoText.textContent = `Found ${data.results.length} photos matching concept "${query}"`;
-                    } else {
-                        infoText.textContent = `Found ${data.results.length} photos of person`;
-                    }
-                }
-
             } catch (e) {
-                if (e.name !== 'AbortError') {
-                    console.error('Hybrid search error:', e);
-                    const message = e instanceof Error ? e.message : 'Hybrid search failed.';
-                    if (typeof showEmptyState === 'function') {
-                        showEmptyState('Hybrid Search Error', message);
-                    }
-                }
+                const message = e instanceof Error ? e.message : 'Hybrid search failed.';
+                document.getElementById('searchInfoBar').style.display = 'flex';
+                document.getElementById('searchInfoText').textContent = message;
             } finally {
                 runHybridSearchBtn.disabled = false;
                 runHybridSearchBtn.textContent = 'Find photos';
-                activeSearchController = null;
             }
         });
     }
@@ -3237,7 +2984,6 @@ document.addEventListener("DOMContentLoaded", () => {
     // Cancel / Reset Hybrid Search
     if (cancelHybridSearchBtn) {
         cancelHybridSearchBtn.addEventListener('click', () => {
-            activeSearchController?.abort();
             if (hybridSemanticQueryInput) hybridSemanticQueryInput.value = '';
             if (clearMultiUploadBtn) clearMultiUploadBtn.click();
         });

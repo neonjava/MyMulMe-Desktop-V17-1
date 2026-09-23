@@ -413,3 +413,53 @@ def test_multi_search_and_responsive_widths(isolated_web_server):
         assert len(cards) >= 1
     finally:
         driver.quit()
+
+
+def test_uploaded_face_search_pages_beyond_first_hundred(isolated_web_server):
+    port, test_db, ids, base = isolated_web_server
+    reference = base / "photo_0.jpg"
+    for index in range(121):
+        path = base / f"person_match_{index}.jpg"
+        Image.new("RGB", (16, 16), "blue").save(path)
+        photo_id = test_db.add_photo(str(path), width=16, height=16,
+            mtime=200 + index, mtime_ns=200000 + index, file_size=path.stat().st_size)
+        test_db.save_semantic(photo_id, [1.0, 0.0])
+        test_db.replace_faces(photo_id, [{"embedding": [1.0, 0.0],
+            "bbox": [1, 1, 12, 12], "det_score": .95}])
+    admin = test_db.create_user("browser_people_admin", "isolated-test-password", role="admin")
+    token = test_db.create_session(admin["id"])
+
+    options = Options()
+    options.add_argument("--headless")
+    driver = webdriver.Firefox(options=options)
+    wait = WebDriverWait(driver, 15)
+    try:
+        driver.get(f"http://127.0.0.1:{port}/admin")
+        driver.add_cookie({"name": "mymulme_session", "value": token})
+        driver.refresh()
+        wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#photoGrid .photo-card")))
+        driver.find_element(By.CSS_SELECTOR, '.nav-item[data-view="face"]').click()
+        driver.find_element(By.CSS_SELECTOR, '[data-face-mode="upload"]').click()
+        driver.find_element(By.ID, "faceFileInput").send_keys(str(reference))
+        driver.find_element(By.ID, "runFaceUploadBtn").click()
+        wait.until(lambda d: d.find_element(By.ID, "searchInfoText").text.startswith("122 qualifying photos"))
+        assert len(driver.find_elements(By.CSS_SELECTOR, "#photoGrid .photo-card")) == 60
+        assert driver.find_element(By.ID, "pageIndicator").text == "Page 1 of 3"
+        driver.find_element(By.ID, "nextPageBtn").click()
+        wait.until(lambda d: d.find_element(By.ID, "pageIndicator").text == "Page 2 of 3")
+        assert len(driver.find_elements(By.CSS_SELECTOR, "#photoGrid .photo-card")) == 60
+        driver.find_element(By.ID, "nextPageBtn").click()
+        wait.until(lambda d: d.find_element(By.ID, "pageIndicator").text == "Page 3 of 3")
+        assert len(driver.find_elements(By.CSS_SELECTOR, "#photoGrid .photo-card")) == 2
+
+        driver.find_element(By.CSS_SELECTOR, '.nav-item[data-view="multi"]').click()
+        driver.find_element(By.ID, "multiFaceFileInput").send_keys(str(reference))
+        driver.find_element(By.ID, "hybridSemanticQueryInput").send_keys("blue portrait")
+        driver.find_element(By.ID, "runHybridSearchBtn").click()
+        wait.until(lambda d: d.find_element(By.ID, "searchInfoText").text.startswith("122 qualifying photos"))
+        assert driver.find_element(By.ID, "pageIndicator").text == "Page 1 of 3"
+        driver.find_element(By.ID, "nextPageBtn").click()
+        wait.until(lambda d: d.find_element(By.ID, "pageIndicator").text == "Page 2 of 3")
+        assert len(driver.find_elements(By.CSS_SELECTOR, "#photoGrid .photo-card")) == 60
+    finally:
+        driver.quit()
