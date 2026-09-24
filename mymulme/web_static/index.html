@@ -233,6 +233,16 @@
               </div>
               <button id="runFaceUploadBtn" class="mac-btn primary" disabled>Run Face Search</button>
             </div>
+            <label class="expression-filter" for="faceExpressionFilter">Matched person's expression
+              <select id="faceExpressionFilter" class="mac-input">
+                <option value="">Any expression</option>
+                <option value="happy">Happy / smiling (model estimate)</option>
+                <option value="neutral">Neutral (model estimate)</option>
+                <option value="sad">Sad (model estimate)</option>
+                <option value="angry">Angry (model estimate)</option>
+                <option value="surprise">Surprised (model estimate)</option>
+              </select>
+            </label>
           </div>
         </div>
 
@@ -270,10 +280,20 @@
             <div class="multi-criteria-column">
               <label class="form-label" for="hybridSemanticQueryInput">Scene or action</label>
               <input type="text" id="hybridSemanticQueryInput" class="mac-input" placeholder="e.g. laughing, giving a speech, holding an award">
+              <label class="expression-filter" for="hybridExpressionFilter">Matched person's expression
+                <select id="hybridExpressionFilter" class="mac-input">
+                  <option value="">Any expression</option>
+                  <option value="happy">Happy / smiling (model estimate)</option>
+                  <option value="neutral">Neutral (model estimate)</option>
+                  <option value="sad">Sad (model estimate)</option>
+                  <option value="angry">Angry (model estimate)</option>
+                  <option value="surprise">Surprised (model estimate)</option>
+                </select>
+              </label>
               <label class="form-label" for="hybridOcrQueryInput" style="margin-top: 10px;">Visible background text</label>
               <input type="text" id="hybridOcrQueryInput" class="mac-input" placeholder="e.g. Stanford, Commencement, Nike">
               <p class="search-hint" style="margin: 4px 0 0; font-size: 11.5px; color: var(--muted);">
-                Scene descriptions apply to the whole photo. Text search checks visible words in indexed photos; it does not verify logos or who performs an action.
+                Scene descriptions apply to the whole photo. Smiling/laughing uses the matched face's estimated happiness, not another face. Expression results require indexing and cannot prove a laugh. Text search checks visible words in indexed photos.
               </p>
               <div class="multi-actions" style="margin-top: 8px; align-items: center;">
                 <button type="button" class="mac-btn secondary" id="indexSelectedTextBtn">Index text for selected people</button>
@@ -444,6 +464,8 @@
         <div id="searchInfoBar" class="search-info-bar" style="display:none">
           <span id="searchInfoText">Showing search results</span>
           <div class="search-info-actions">
+            <button id="indexExpressionsBtn" class="mac-btn sm secondary" type="button" hidden>Index selected people's expressions</button>
+            <span id="expressionIndexProgress" class="expression-index-progress" role="status" aria-live="polite"></span>
             <button id="startSlideshowBtn" class="mac-btn sm secondary slideshow-trigger-btn" title="Start Fullscreen Slideshow for these results">
               <svg class="icon" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
               <span id="startSlideshowLabel">Slideshow</span>

@@ -20,6 +20,7 @@
     referenceFaces: [],
     peopleQuery: null,
     peopleReferenceToken: null,
+    peopleExpression: null,
     driveMounted: false,
     hybridSelectedFace: null, // { photo_id, face_id, name }
     hybridTargetMode: 'upload', // 'upload' or 'library'
@@ -54,6 +55,8 @@
     bottomPageIndicator: document.getElementById('bottomPageIndicator'),
     bottomPrevPageBtn: document.getElementById('bottomPrevPageBtn'),
     bottomNextPageBtn: document.getElementById('bottomNextPageBtn'),
+    indexExpressionsBtn: document.getElementById('indexExpressionsBtn'),
+    expressionIndexProgress: document.getElementById('expressionIndexProgress'),
     quickSearchInput: document.getElementById('quickSearchInput'),
     quickSearchClear: document.getElementById('quickSearchClear'),
     driveStatusPill: document.getElementById('driveStatusPill'),
@@ -1212,6 +1215,7 @@
       state.totalCount = data.count;
       state.totalPages = 1;
       if (elements.paginationBar) elements.paginationBar.style.display =  'none';
+      elements.indexExpressionsBtn.hidden = true;
 
       elements.viewTitle.textContent = `Semantic: "${query}"`;
       elements.viewSubtitle.textContent = `${data.count} AI vector matches`;
@@ -1282,8 +1286,15 @@
   async function executePeopleSearch(page = 1, query = '', ocrQuery = '', referenceToken = null) {
     const activeToken = referenceToken || state.peopleReferenceToken;
     if (!activeToken && !state.selectedFaceIds.size) throw new Error('Choose at least one detected face first');
+    const isHybrid = state.view === 'multi';
+    const expressionSelect = document.getElementById(isHybrid ? 'hybridExpressionFilter' : 'faceExpressionFilter');
+    const expressionWord = /\b(smiling|smile|laughing|laughs|laugh)\b/i;
+    const inferredExpression = isHybrid && expressionWord.test(query) && !/\b(not|without|no)\s+(?:\w+\s+)?(?:smiling|smile|laughing|laughs|laugh)\b/i.test(query) ? 'happy' : null;
+    const expression = page > 1 ? state.peopleExpression : (expressionSelect?.value || inferredExpression);
+    const sceneQuery = inferredExpression ? query.replace(expressionWord, '').replace(/\s+/g, ' ').replace(/^(and|or)\s+|\s+(and|or)$/gi, '').trim() : query;
     const request = { face_ids: activeToken ? [] : [...state.selectedFaceIds],
-      reference_token: activeToken, page, page_size: state.pageSize, query, ocr_query: ocrQuery };
+      reference_token: activeToken, page, page_size: state.pageSize, query: sceneQuery,
+      ocr_query: ocrQuery, expression };
     if (searchAbortController) searchAbortController.abort();
     searchAbortController = new AbortController();
     const stopLoading = showSearchLoading('Finding selected people', 'Checking indexed faces across your library…');
@@ -1300,6 +1311,7 @@
 
       state.peopleQuery = query;
       state.peopleOcrQuery = ocrQuery;
+      state.peopleExpression = expression;
       state.peopleReferenceToken = activeToken;
       state.page = data.page;
       state.totalCount = total;
@@ -1308,7 +1320,8 @@
       updateToolbarStats();
       elements.paginationBar.style.display = 'flex';
       elements.searchInfoBar.style.display = 'flex';
-      elements.searchInfoText.textContent = `${total} qualifying photos · ${activeToken ? 'uploaded person' : `${request.face_ids.length} selected people`} · automated face matches are not guaranteed${query ? ' · whole-photo scene filter' : ''}${ocrNote}`;
+      elements.indexExpressionsBtn.hidden = false;
+      elements.searchInfoText.textContent = `${total} qualifying photos · ${activeToken ? 'uploaded person' : `${request.face_ids.length} selected people`} · automated face matches are not guaranteed${expression ? ` · ${expression} estimated on matched face; ${data.expression_missing_faces} candidate faces not expression-indexed` : ''}${sceneQuery ? ' · whole-photo scene filter' : ''}${ocrNote}`;
       elements.viewSubtitle.textContent = `${total} photos`;
     } catch (error) {
       if (error.name !== 'AbortError') showEmptyState('People search unavailable', error.message);
@@ -1325,6 +1338,47 @@
     if (!response.ok) throw new Error(data.detail || 'Could not detect the reference face');
     await executePeopleSearch(1, query, ocrQuery, data.reference_token);
   };
+
+  let expressionProgressTimer = null;
+  async function pollExpressionIndex() {
+    try {
+      const response = await fetch('/api/people/index-expressions/progress');
+      const data = await readJsonResponse(response);
+      if (!response.ok) throw new Error(data.detail || 'Could not read expression indexing progress');
+      elements.expressionIndexProgress.textContent = data.error || `${data.processed}/${data.total || '…'} face crops checked${data.skipped ? ` · ${data.skipped} skipped` : ''}`;
+      if (!data.active) {
+        clearInterval(expressionProgressTimer);
+        expressionProgressTimer = null;
+        elements.indexExpressionsBtn.disabled = false;
+        if (!data.error && state.peopleExpression) executePeopleSearch(1, state.peopleQuery || '', state.peopleOcrQuery || '');
+      }
+    } catch (error) {
+      clearInterval(expressionProgressTimer);
+      expressionProgressTimer = null;
+      elements.indexExpressionsBtn.disabled = false;
+      elements.expressionIndexProgress.textContent = error.message;
+    }
+  }
+
+  async function indexPeopleExpressions() {
+    if (expressionProgressTimer) return;
+    elements.indexExpressionsBtn.disabled = true;
+    elements.expressionIndexProgress.textContent = 'Starting expression indexing…';
+    try {
+      const response = await fetch('/api/people/index-expressions', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({reference_token: state.peopleReferenceToken,
+          face_ids: state.peopleReferenceToken ? [] : [...state.selectedFaceIds]})
+      });
+      const data = await readJsonResponse(response);
+      if (!response.ok) throw new Error(data.detail || 'Could not start expression indexing');
+      expressionProgressTimer = setInterval(pollExpressionIndex, 1000);
+      pollExpressionIndex();
+    } catch (error) {
+      elements.indexExpressionsBtn.disabled = false;
+      elements.expressionIndexProgress.textContent = error.message;
+    }
+  }
 
   let ocrBatchRun = null;
   async function postOcrBatch(path, payload) {
@@ -2330,6 +2384,7 @@
     elements.nextPageBtn.addEventListener('click', () => movePage(1));
     elements.bottomPrevPageBtn.addEventListener('click', () => movePage(-1));
     elements.bottomNextPageBtn.addEventListener('click', () => movePage(1));
+    elements.indexExpressionsBtn.addEventListener('click', indexPeopleExpressions);
 
     // Quick Search Input
     if (elements.quickSearchInput) elements.quickSearchInput.addEventListener('keydown', (e) => {
@@ -2783,7 +2838,10 @@
   function switchView(viewName) {
     state.peopleQuery = null;
     state.peopleReferenceToken = null;
+    state.peopleExpression = null;
     elements.bottomPeoplePager.hidden = true;
+    elements.indexExpressionsBtn.hidden = true;
+    elements.expressionIndexProgress.textContent = '';
     state.view = viewName;
     state.page = 1;
     if (state.indexingTimer) {
