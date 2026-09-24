@@ -444,8 +444,6 @@ def test_uploaded_face_search_pages_beyond_first_hundred(isolated_web_server):
         driver.find_element(By.ID, "runFaceUploadBtn").click()
         wait.until(lambda d: d.find_element(By.ID, "searchInfoText").text.startswith("122 qualifying photos"))
         assert len(driver.find_elements(By.CSS_SELECTOR, "#photoGrid .photo-card")) == 100
-        assert driver.find_elements(By.CSS_SELECTOR, "#photoGrid .card-matched-face-crop")
-        assert "similarity" in driver.find_element(By.CSS_SELECTOR, "#photoGrid .card-matched-face").text
         assert driver.find_element(By.ID, "pageIndicator").text == "Page 1 of 2"
         assert driver.find_element(By.ID, "bottomNextPageBtn").is_enabled()
         driver.find_element(By.ID, "bottomNextPageBtn").click()
@@ -474,44 +472,5 @@ def test_uploaded_face_search_pages_beyond_first_hundred(isolated_web_server):
         image_url = driver.find_element(By.ID, "slideshowImg").get_attribute("src")
         assert "/api/photos/undefined/" not in image_url
         assert "/api/photos/" in image_url and image_url.endswith("/file")
-    finally:
-        driver.quit()
-
-
-def test_hybrid_laughing_filters_the_matched_face(isolated_web_server):
-    port, test_db, ids, base = isolated_web_server
-    reference = base / "photo_0.jpg"
-    path = base / "happy_target.jpg"
-    Image.new("RGB", (40, 40), "green").save(path)
-    target_id = test_db.add_photo(str(path), width=40, height=40,
-                                  mtime=999, mtime_ns=999, file_size=path.stat().st_size)
-    test_db.replace_faces(target_id, [{"embedding": [1, 0], "bbox": [0, 0, 30, 30],
-                                       "attributes": {"expressions": {"happy": .91}}}])
-    # A smiling bystander in a photo with a non-smiling target must not qualify.
-    test_db.replace_faces(ids[0], [
-        {"embedding": [1, 0], "bbox": [0, 0, 20, 20],
-         "attributes": {"expressions": {"happy": .08}}},
-        {"embedding": [0, 1], "bbox": [25, 0, 45, 20],
-         "attributes": {"expressions": {"happy": .97}}},
-    ])
-    admin = test_db.create_user("browser_expression_admin", "isolated-test-password", role="admin")
-    token = test_db.create_session(admin["id"])
-    options = Options()
-    options.add_argument("--headless")
-    driver = webdriver.Firefox(options=options)
-    wait = WebDriverWait(driver, 15)
-    try:
-        driver.get(f"http://127.0.0.1:{port}/admin")
-        driver.add_cookie({"name": "mymulme_session", "value": token})
-        driver.refresh()
-        wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, "#photoGrid .photo-card")))
-        driver.find_element(By.CSS_SELECTOR, '.nav-item[data-view="multi"]').click()
-        driver.find_element(By.ID, "multiFaceFileInput").send_keys(str(reference))
-        driver.find_element(By.ID, "hybridSemanticQueryInput").send_keys("laughing")
-        driver.find_element(By.ID, "runHybridSearchBtn").click()
-        wait.until(lambda d: d.find_element(By.ID, "searchInfoText").text.startswith("1 qualifying photos"))
-        assert len(driver.find_elements(By.CSS_SELECTOR, "#photoGrid .photo-card")) == 1
-        assert driver.find_element(By.ID, "searchInfoText").text.find("matched face") > 0
-        assert driver.find_element(By.ID, "indexExpressionsBtn").is_displayed()
     finally:
         driver.quit()

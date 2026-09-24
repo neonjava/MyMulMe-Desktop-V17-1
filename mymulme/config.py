@@ -79,9 +79,6 @@ if (MODEL_CACHE_DIR / "huggingface").exists():
     os.environ.setdefault("HF_HOME", str(MODEL_CACHE_DIR / "huggingface"))
 elif EXTERNAL_CACHE.exists():
     os.environ.setdefault("HF_HOME", str(EXTERNAL_CACHE / "huggingface"))
-# The emotion checkpoint's Xet transfer can stall on the removable-drive cache;
-# regular HTTP supports resumable downloads there and still honors HF_HOME.
-os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 
 def resolve_insightface_root() -> Path:
     """Resolve valid root directory for InsightFace models across env, external drive, and local disk."""

@@ -2239,13 +2239,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   padding: 12px;
 }
 .bottom-people-pager[hidden] { display: none; }
-.expression-filter { display:grid; gap:6px; margin-top:12px; font-size:12px; color:var(--text-secondary); }
-.expression-filter select { max-width:320px; }
-.expression-index-progress { font-size:12px; color:var(--text-secondary); }
-#indexExpressionsBtn[hidden] { display:none; }
-.card-person-evidence { display:grid; gap:7px; padding:8px 10px 10px; font-size:11px; color:var(--text-secondary); }
-.card-matched-face { display:flex; align-items:center; gap:8px; min-width:0; }
-.card-matched-face-crop { width:34px; height:34px; flex:none; border-radius:7px; border:1px solid var(--border-subtle); background-repeat:no-repeat; background-color:var(--blue-soft); }
 .photo-grid {
   grid-template-columns: repeat(auto-fill, minmax(178px, 1fr));
   gap: 14px;

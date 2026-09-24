@@ -22,7 +22,6 @@ class PeopleSearchRequest(BaseModel):
     page_size: int = Field(default=60, ge=1, le=200)
     query: str = Field(default="", max_length=1000)
     ocr_query: str = Field(default="", max_length=500)
-    expression: str | None = Field(default=None, max_length=50)
 
 
 class PersonCreate(BaseModel):
@@ -45,9 +44,6 @@ class PersonRegionRequest(BaseModel):
 REFERENCE_TTL = 15 * 60
 _references = {}
 _references_lock = threading.RLock()
-_expression_lock = threading.RLock()
-_expression_job = {"active": False, "total": 0, "processed": 0, "indexed": 0,
-                   "skipped": 0, "error": None, "cancel": False}
 
 
 def _reference_for(token: str, owner: int):
@@ -225,8 +221,7 @@ def create_people_router():
                 result = wb.get_searcher().people_search(references, page=request.page,
                     page_size=request.page_size, query_vec=query_vec,
                     semantic_min=0.10 if query else None,
-                    decisions=decisions, photo_filter=photo_filter,
-                    expression=request.expression)
+                    decisions=decisions, photo_filter=photo_filter)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
             items = []
@@ -235,96 +230,17 @@ def create_people_router():
                 if photo is None:
                     continue
                 item.update(filename=photo["filename"], folder=photo["folder"],
-                    width=photo["width"], height=photo["height"],
                     notes=photo["notes"] or "", tags=db.tags_for(item["id"]),
                     thumb_url=f'/api/photos/{item["id"]}/thumbnail')
                 items.append(item)
             result.update(results=items, count=len(items), index_version=db.face_version,
                 thresholds_calibrated=False, semantic_scope="whole_photo_filter" if query else None,
-                expression_scope="matched_face_model_estimate" if request.expression else None,
                 ocr_scope="indexed_visible_text_only" if photo_filter else None,
                 source={"face_ids": request.face_ids, "person_ids": request.person_ids,
                         "uploaded_reference": bool(request.reference_token)}, mode="all_people")
             return result
 
         return await asyncio.to_thread(run)
-
-    @router.post("/index-expressions")
-    async def index_matching_expressions(request: PeopleSearchRequest, admin=Depends(wb.require_admin)):
-        """Explicit, cancellable indexing of every face candidate for chosen people."""
-        with _expression_lock:
-            if _expression_job["active"]:
-                raise HTTPException(409, "Expression indexing is already running")
-        db = wb.get_db()
-        references = []
-        if request.reference_token:
-            references.append([_reference_for(request.reference_token, int(admin["id"]))])
-        ensure_people_schema(db)
-        with db._lock:
-            for face_id in request.face_ids:
-                row = db.conn.execute("SELECT embedding,dim FROM faces WHERE id=?", (face_id,)).fetchone()
-                if row is None:
-                    raise HTTPException(404, "Selected face no longer exists")
-                references.append([np.frombuffer(row["embedding"], dtype=np.float32, count=row["dim"]).copy()])
-            for person_id in request.person_ids:
-                rows = db.conn.execute("SELECT embedding,dim FROM search_person_faces WHERE person_id=? AND accepted=1", (person_id,)).fetchall()
-                if not rows:
-                    raise HTTPException(422, "Saved person needs a confirmed reference")
-                references.append([np.frombuffer(row["embedding"], dtype=np.float32, count=row["dim"]).copy() for row in rows])
-        if not references or len(references) > 8:
-            raise HTTPException(422, "Choose between one and eight people")
-
-        def worker():
-            from .expression_index import index_face_expression
-            try:
-                searcher = wb.get_searcher()
-                first = searcher.people_search(references, page_size=200)
-                photo_ids = [item["id"] for item in first["results"]]
-                for page in range(2, first["pages"] + 1):
-                    result = searcher.people_search(references, page=page, page_size=200)
-                    photo_ids.extend(item["id"] for item in result["results"])
-                # A photo can contain the selected person more than once. Index all
-                # its faces so expression filtering can evaluate each assignment.
-                ids = []
-                with db._lock:
-                    for start in range(0, len(photo_ids), 500):
-                        batch = photo_ids[start:start + 500]
-                        placeholders = ",".join("?" for _ in batch)
-                        ids.extend(row["id"] for row in db.conn.execute(
-                            f"SELECT id FROM faces WHERE photo_id IN ({placeholders}) ORDER BY id", batch))
-                with _expression_lock:
-                    _expression_job["total"] = len(ids)
-                for face_id in ids:
-                    with _expression_lock:
-                        if _expression_job["cancel"]:
-                            break
-                    outcome = index_face_expression(db, face_id, wb.COORDINATOR)
-                    with _expression_lock:
-                        _expression_job["processed"] += 1
-                        _expression_job["indexed" if outcome in {"indexed", "already_indexed"} else "skipped"] += 1
-            except Exception as exc:
-                with _expression_lock:
-                    _expression_job["error"] = str(exc)
-            finally:
-                with _expression_lock:
-                    _expression_job["active"] = False
-
-        with _expression_lock:
-            _expression_job.update(active=True, total=0, processed=0, indexed=0,
-                                   skipped=0, error=None, cancel=False)
-        threading.Thread(target=worker, daemon=True, name="PersonExpressionIndex").start()
-        return {"status": "started"}
-
-    @router.get("/index-expressions/progress")
-    def expression_progress():
-        with _expression_lock:
-            return dict(_expression_job)
-
-    @router.post("/index-expressions/cancel")
-    def cancel_expression_index():
-        with _expression_lock:
-            _expression_job["cancel"] = True
-        return {"status": "stopping"}
 
     @router.post("/region-evidence")
     async def region_evidence(request: PersonRegionRequest):

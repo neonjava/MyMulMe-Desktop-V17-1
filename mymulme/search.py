@@ -99,7 +99,7 @@ class SearchEngine:
             self._face_version = db_ver if db_ver is not None else 0
             return photo_ids, X
 
-    def people_search(self, references, *, minimum=0.55, high=0.65, page=1, page_size=60, query_vec=None, semantic_min=None, decisions=None, photo_filter=None, expression=None, expression_min=0.60):
+    def people_search(self, references, *, minimum=0.55, high=0.65, page=1, page_size=60, query_vec=None, semantic_min=None, decisions=None, photo_filter=None):
         """Exact cosine threshold retrieval; one distinct detection per selected person.
 
         references is a sequence of nonempty sequences of confirmed reference vectors.
@@ -135,36 +135,6 @@ class SearchEngine:
                 for person, choices in enumerate(decisions):
                     if row["id"] in choices:
                         scores[idx, person] = 1.0 if choices[row["id"]] else -np.inf
-        expression_scores = {}
-        expression_missing = 0
-        if expression:
-            import json
-            label = expression.casefold().strip()
-            if label in {"smile", "smiling", "laugh", "laughing"}:
-                label = "happy"
-            if label not in {"happy", "neutral", "sad", "angry", "surprise", "fear", "disgust"}:
-                raise ValueError("Unsupported facial expression")
-            if not 0 <= expression_min <= 1:
-                raise ValueError("Invalid expression threshold")
-            for idx, row in enumerate(evidence):
-                if not valid[idx] or not (scores[idx] >= minimum).any():
-                    continue
-                try:
-                    probabilities = json.loads(row.get("attributes") or "{}").get("expressions")
-                except (TypeError, ValueError):
-                    probabilities = None
-                if not isinstance(probabilities, dict):
-                    expression_missing += 1
-                    scores[idx, :] = -np.inf
-                    continue
-                value = probabilities.get(label)
-                if not isinstance(value, (int, float)) or not np.isfinite(value):
-                    expression_missing += 1
-                    scores[idx, :] = -np.inf
-                    continue
-                expression_scores[idx] = float(value)
-                if value < expression_min:
-                    scores[idx, :] = -np.inf
         by_photo = {}
         for idx in np.flatnonzero(valid & (scores >= minimum).any(axis=1)):
             by_photo.setdefault(photo_ids[idx], []).append(int(idx))
@@ -204,7 +174,6 @@ class SearchEngine:
                     bbox = []
                 faces.append({"person_index": person, "face_id": row["id"], "bbox": bbox,
                               "score": float(np.clip(measured_scores[idx, person], -1, 1)),
-                              **({"expression_score": expression_scores[idx]} if expression else {}),
                               "confirmed": bool(decisions and decisions[person].get(row["id"], False))})
             if all(f["confirmed"] for f in faces):
                 tier = "confirmed"
@@ -225,7 +194,6 @@ class SearchEngine:
         total = len(results)
         start = (page - 1) * page_size
         return {"results": results[start:start + page_size], "total": total, "page": page,
-                "expression_missing_faces": expression_missing,
                 "page_size": page_size, "pages": (total + page_size - 1) // page_size}
 
     def semantic_search(self, query_vec, k=50):
