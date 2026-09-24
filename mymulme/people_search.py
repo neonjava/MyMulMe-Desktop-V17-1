@@ -22,6 +22,7 @@ class PeopleSearchRequest(BaseModel):
     page_size: int = Field(default=60, ge=1, le=200)
     query: str = Field(default="", max_length=1000)
     ocr_query: str = Field(default="", max_length=500)
+    ranked_candidates: bool = False
 
 
 class PersonCreate(BaseModel):
@@ -180,6 +181,11 @@ def create_people_router():
                 or len(set(request.person_ids)) != len(request.person_ids)
                 or any(i <= 0 for i in request.face_ids + request.person_ids)):
             raise HTTPException(422, "Select distinct positive face IDs")
+        if request.ranked_candidates and (
+            len(request.face_ids) + len(request.person_ids) + bool(request.reference_token) != 1
+            or request.query.strip() or request.ocr_query.strip()
+        ):
+            raise HTTPException(422, "Ranked candidates require one person and no scene or text filter")
 
         def run():
             db = wb.get_db()
@@ -221,7 +227,8 @@ def create_people_router():
                 result = wb.get_searcher().people_search(references, page=request.page,
                     page_size=request.page_size, query_vec=query_vec,
                     semantic_min=0.10 if query else None,
-                    decisions=decisions, photo_filter=photo_filter)
+                    decisions=decisions, photo_filter=photo_filter,
+                    ranked_candidates=request.ranked_candidates)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
             items = []
@@ -237,7 +244,8 @@ def create_people_router():
                 thresholds_calibrated=False, semantic_scope="whole_photo_filter" if query else None,
                 ocr_scope="indexed_visible_text_only" if photo_filter else None,
                 source={"face_ids": request.face_ids, "person_ids": request.person_ids,
-                        "uploaded_reference": bool(request.reference_token)}, mode="all_people")
+                        "uploaded_reference": bool(request.reference_token)},
+                mode="ranked_candidates" if request.ranked_candidates else "all_people")
             return result
 
         return await asyncio.to_thread(run)

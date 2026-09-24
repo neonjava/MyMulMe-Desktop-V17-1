@@ -28,6 +28,22 @@ def test_all_results_are_paginated_without_top_100_limit():
     assert first["results"][0]["score"] == pytest.approx(1)
 
 
+def test_ranked_face_candidates_fill_first_hundred_below_match_cutoff():
+    rows = [face(1, 1, [1, 0])]
+    rows += [face(i, i, [0.1, 1]) for i in range(2, 152)]
+    engine = SearchEngine(FaceDB(rows))
+    first = engine.people_search([[[1, 0]]], page_size=100, ranked_candidates=True)
+    second = engine.people_search([[[1, 0]]], page_size=100, page=2, ranked_candidates=True)
+    assert first["total"] == second["total"] == 151
+    assert len(first["results"]) == 100
+    assert len(second["results"]) == 51
+    assert first["results"][0]["tier"] == "high_confidence"
+    assert all(item["tier"] == "candidate" for item in first["results"][1:])
+    assert engine.people_search([[[1, 0]]])["total"] == 1
+    with pytest.raises(ValueError, match="exactly one"):
+        engine.people_search([[[1, 0]], [[0, 1]]], ranked_candidates=True)
+
+
 def test_semantic_filter_counts_before_pagination_and_never_adds_nonfaces():
     engine = SearchEngine(FaceDB([face(i, i, [1, 0]) for i in range(1, 152)]))
     engine._get_semantic_matrix = lambda: (list(range(1, 161)),

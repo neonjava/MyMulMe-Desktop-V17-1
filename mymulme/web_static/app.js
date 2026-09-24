@@ -20,6 +20,7 @@
     referenceFaces: [],
     peopleQuery: null,
     peopleReferenceToken: null,
+    peopleRankedCandidates: false,
     driveMounted: false,
     hybridSelectedFace: null, // { photo_id, face_id, name }
     hybridTargetMode: 'upload', // 'upload' or 'library'
@@ -839,7 +840,7 @@
 
       let scoreBadge = '';
       if (photo.tier) {
-        scoreBadge = `<span class="card-score-badge">${escapeHtml(photo.tier === 'high_confidence' ? 'Strong similarity · review' : photo.tier === 'confirmed' ? 'Confirmed' : 'Possible match')}</span>`;
+        scoreBadge = `<span class="card-score-badge">${escapeHtml(photo.tier === 'high_confidence' ? 'Strong similarity · review' : photo.tier === 'confirmed' ? 'Confirmed' : photo.tier === 'candidate' ? 'Nearest candidate · review' : 'Possible match')}</span>`;
       } else if (photo.score !== undefined) {
         scoreBadge = `<span class="card-score-badge">${(photo.score * 100).toFixed(1)}%</span>`;
       } else if (photo.total_score !== undefined) {
@@ -1280,10 +1281,13 @@
   }
 
   async function executePeopleSearch(page = 1, query = '', ocrQuery = '', referenceToken = null) {
-    const activeToken = referenceToken || state.peopleReferenceToken;
+    const activeToken = referenceToken || (page > 1 ? state.peopleReferenceToken : null);
     if (!activeToken && !state.selectedFaceIds.size) throw new Error('Choose at least one detected face first');
+    const rankedCandidates = page > 1 ? state.peopleRankedCandidates
+      : state.view === 'face' && !query && !ocrQuery && (activeToken || state.selectedFaceIds.size === 1);
     const request = { face_ids: activeToken ? [] : [...state.selectedFaceIds],
-      reference_token: activeToken, page, page_size: state.pageSize, query, ocr_query: ocrQuery };
+      reference_token: activeToken, page, page_size: state.pageSize, query, ocr_query: ocrQuery,
+      ranked_candidates: Boolean(rankedCandidates) };
     if (searchAbortController) searchAbortController.abort();
     searchAbortController = new AbortController();
     const stopLoading = showSearchLoading('Finding selected people', 'Checking indexed faces across your library…');
@@ -1301,6 +1305,7 @@
       state.peopleQuery = query;
       state.peopleOcrQuery = ocrQuery;
       state.peopleReferenceToken = activeToken;
+      state.peopleRankedCandidates = Boolean(rankedCandidates);
       state.page = data.page;
       state.totalCount = total;
       state.totalPages = Math.max(1, Math.ceil(total / state.pageSize));
@@ -1308,7 +1313,9 @@
       updateToolbarStats();
       elements.paginationBar.style.display = 'flex';
       elements.searchInfoBar.style.display = 'flex';
-      elements.searchInfoText.textContent = `${total} qualifying photos · ${activeToken ? 'uploaded person' : `${request.face_ids.length} selected people`} · automated face matches are not guaranteed${query ? ' · whole-photo scene filter' : ''}${ocrNote}`;
+      elements.searchInfoText.textContent = rankedCandidates
+        ? `${total} indexed photos ranked by nearest face · showing up to 100 per page · candidates below the match cutoff are not verified matches`
+        : `${total} qualifying photos · ${activeToken ? 'uploaded person' : `${request.face_ids.length} selected people`} · automated face matches are not guaranteed${query ? ' · whole-photo scene filter' : ''}${ocrNote}`;
       elements.viewSubtitle.textContent = `${total} photos`;
     } catch (error) {
       if (error.name !== 'AbortError') showEmptyState('People search unavailable', error.message);
@@ -2322,7 +2329,7 @@
       const nextPage = state.page + delta;
       if (nextPage < 1 || nextPage > state.totalPages) return;
       state.page = nextPage;
-      if (state.peopleQuery !== null) executePeopleSearch(nextPage, state.peopleQuery, state.peopleOcrQuery || '');
+      if (state.peopleQuery !== null) executePeopleSearch(nextPage, state.peopleQuery, state.peopleOcrQuery || '', state.peopleReferenceToken);
       else loadPhotos();
       elements.galleryView.scrollTop = 0;
     };
@@ -2783,6 +2790,7 @@
   function switchView(viewName) {
     state.peopleQuery = null;
     state.peopleReferenceToken = null;
+    state.peopleRankedCandidates = false;
     elements.bottomPeoplePager.hidden = true;
     state.view = viewName;
     state.page = 1;

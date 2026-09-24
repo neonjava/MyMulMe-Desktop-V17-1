@@ -442,13 +442,14 @@ def test_uploaded_face_search_pages_beyond_first_hundred(isolated_web_server):
         driver.find_element(By.CSS_SELECTOR, '[data-face-mode="upload"]').click()
         driver.find_element(By.ID, "faceFileInput").send_keys(str(reference))
         driver.find_element(By.ID, "runFaceUploadBtn").click()
-        wait.until(lambda d: d.find_element(By.ID, "searchInfoText").text.startswith("122 qualifying photos"))
+        wait.until(lambda d: d.find_element(By.ID, "searchInfoText").text.startswith("123 indexed photos ranked"))
         assert len(driver.find_elements(By.CSS_SELECTOR, "#photoGrid .photo-card")) == 100
         assert driver.find_element(By.ID, "pageIndicator").text == "Page 1 of 2"
         assert driver.find_element(By.ID, "bottomNextPageBtn").is_enabled()
         driver.find_element(By.ID, "bottomNextPageBtn").click()
         wait.until(lambda d: d.find_element(By.ID, "pageIndicator").text == "Page 2 of 2")
-        assert len(driver.find_elements(By.CSS_SELECTOR, "#photoGrid .photo-card")) == 22
+        assert len(driver.find_elements(By.CSS_SELECTOR, "#photoGrid .photo-card")) == 23
+        assert "Nearest candidate" in driver.find_element(By.CSS_SELECTOR, "#photoGrid .photo-card:last-child .card-score-badge").text
         assert not driver.find_element(By.ID, "bottomNextPageBtn").is_enabled()
         driver.find_element(By.ID, "startSlideshowBtn").click()
         image_url = driver.find_element(By.ID, "slideshowImg").get_attribute("src")
