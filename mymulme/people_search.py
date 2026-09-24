@@ -235,6 +235,7 @@ def create_people_router():
                 if photo is None:
                     continue
                 item.update(filename=photo["filename"], folder=photo["folder"],
+                    width=photo["width"], height=photo["height"],
                     notes=photo["notes"] or "", tags=db.tags_for(item["id"]),
                     thumb_url=f'/api/photos/{item["id"]}/thumbnail')
                 items.append(item)

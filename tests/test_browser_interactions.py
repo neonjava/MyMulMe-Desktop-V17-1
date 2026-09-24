@@ -444,6 +444,8 @@ def test_uploaded_face_search_pages_beyond_first_hundred(isolated_web_server):
         driver.find_element(By.ID, "runFaceUploadBtn").click()
         wait.until(lambda d: d.find_element(By.ID, "searchInfoText").text.startswith("122 qualifying photos"))
         assert len(driver.find_elements(By.CSS_SELECTOR, "#photoGrid .photo-card")) == 100
+        assert driver.find_elements(By.CSS_SELECTOR, "#photoGrid .card-matched-face-crop")
+        assert "similarity" in driver.find_element(By.CSS_SELECTOR, "#photoGrid .card-matched-face").text
         assert driver.find_element(By.ID, "pageIndicator").text == "Page 1 of 2"
         assert driver.find_element(By.ID, "bottomNextPageBtn").is_enabled()
         driver.find_element(By.ID, "bottomNextPageBtn").click()

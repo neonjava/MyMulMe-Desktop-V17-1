@@ -21,6 +21,7 @@
     peopleQuery: null,
     peopleReferenceToken: null,
     peopleExpression: null,
+    peopleSceneQuery: '',
     driveMounted: false,
     hybridSelectedFace: null, // { photo_id, face_id, name }
     hybridTargetMode: 'upload', // 'upload' or 'library'
@@ -869,14 +870,35 @@
         </div>
       `;
 
-      if (state.peopleQuery && Array.isArray(photo.matched_faces) && photo.matched_faces.length) {
+      if (state.peopleQuery !== null && Array.isArray(photo.matched_faces) && photo.matched_faces.length) {
         const evidence = document.createElement('div');
         evidence.className = 'card-person-evidence';
         const status = document.createElement('span');
         status.setAttribute('role', 'status');
-        status.textContent = 'Scene score describes the whole photo.';
+        status.textContent = state.peopleSceneQuery ? 'Scene score describes the whole photo.' : 'Matched face evidence · similarity is not proof of identity.';
         evidence.append(status);
         photo.matched_faces.forEach((match, index) => {
+          const faceChip = document.createElement('div');
+          faceChip.className = 'card-matched-face';
+          const box = match.bbox;
+          const width = Number(photo.width), height = Number(photo.height);
+          if (Array.isArray(box) && box.length === 4 && width > 0 && height > 0 &&
+              box.every(Number.isFinite) && box[2] > box[0] && box[3] > box[1]) {
+            const [x1, y1, x2, y2] = box;
+            const crop = document.createElement('div');
+            crop.className = 'card-matched-face-crop';
+            crop.setAttribute('role', 'img');
+            crop.setAttribute('aria-label', `Matched face ${index + 1}`);
+            crop.style.backgroundImage = `url("${photo.thumb_url}")`;
+            crop.style.backgroundSize = `${(width / (x2 - x1)) * 100}% ${(height / (y2 - y1)) * 100}%`;
+            crop.style.backgroundPosition = `${x1 / Math.max(1, width - (x2 - x1)) * 100}% ${y1 / Math.max(1, height - (y2 - y1)) * 100}%`;
+            faceChip.append(crop);
+          }
+          const label = document.createElement('span');
+          label.textContent = `Person ${index + 1} · similarity ${Number(match.score).toFixed(2)}${match.confirmed ? ' · confirmed by admin' : ''}${Number.isFinite(match.expression_score) ? ` · expression ${Math.round(match.expression_score * 100)}%` : ''}`;
+          faceChip.append(label);
+          evidence.append(faceChip);
+          if (!state.peopleSceneQuery) return;
           const button = document.createElement('button');
           button.type = 'button';
           button.className = 'mac-btn sm secondary';
@@ -888,7 +910,7 @@
             try {
               const response = await fetch('/api/people/region-evidence', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ photo_id: photo.id, face_id: match.face_id, query: state.peopleQuery })
+                body: JSON.stringify({ photo_id: photo.id, face_id: match.face_id, query: state.peopleSceneQuery })
               });
               const result = await readJsonResponse(response);
               if (!response.ok) throw new Error(result.detail || 'Region check failed');
@@ -1312,6 +1334,7 @@
       state.peopleQuery = query;
       state.peopleOcrQuery = ocrQuery;
       state.peopleExpression = expression;
+      state.peopleSceneQuery = sceneQuery;
       state.peopleReferenceToken = activeToken;
       state.page = data.page;
       state.totalCount = total;
@@ -2839,6 +2862,7 @@
     state.peopleQuery = null;
     state.peopleReferenceToken = null;
     state.peopleExpression = null;
+    state.peopleSceneQuery = '';
     elements.bottomPeoplePager.hidden = true;
     elements.indexExpressionsBtn.hidden = true;
     elements.expressionIndexProgress.textContent = '';
