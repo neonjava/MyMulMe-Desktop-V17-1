@@ -12,9 +12,11 @@ class FaceDB:
         return self.rows
 
 
-def face(face_id, photo_id, vector):
+def face(face_id, photo_id, vector, expressions=None):
     vector = np.asarray(vector, dtype=np.float32)
-    return dict(id=face_id, photo_id=photo_id, embedding=vector.tobytes(), dim=len(vector), bbox=json.dumps([1, 2, 3, 4]))
+    attributes = {"expressions": expressions} if expressions is not None else {}
+    return dict(id=face_id, photo_id=photo_id, embedding=vector.tobytes(), dim=len(vector),
+                bbox=json.dumps([1, 2, 3, 4]), attributes=json.dumps(attributes))
 
 
 def test_all_results_are_paginated_without_top_100_limit():
@@ -40,6 +42,31 @@ def test_semantic_filter_counts_before_pagination_and_never_adds_nonfaces():
     assert len(first["results"]) == 40
     assert len(second["results"]) == 11
     assert all(item["id"] <= 151 for item in first["results"] + second["results"])
+
+
+def test_expression_is_scored_on_matched_face_not_bystander():
+    engine = SearchEngine(FaceDB([
+        face(1, 1, [1, 0], {"happy": .10}),
+        face(2, 1, [0, 1], {"happy": .99}),
+        face(3, 2, [1, 0], {"happy": .91}),
+        face(4, 3, [1, 0]),
+    ]))
+    result = engine.people_search([[[1, 0]]], expression="laughing")
+    assert result["total"] == 1
+    assert result["results"][0]["id"] == 2
+    assert result["results"][0]["matched_faces"][0]["face_id"] == 3
+    assert result["expression_missing_faces"] == 1
+
+
+def test_expression_requires_each_selected_person_to_have_expression():
+    engine = SearchEngine(FaceDB([
+        face(1, 1, [1, 0], {"happy": .92}),
+        face(2, 1, [0, 1], {"happy": .20}),
+        face(3, 2, [1, 0], {"happy": .88}),
+        face(4, 2, [0, 1], {"happy": .81}),
+    ]))
+    result = engine.people_search([[[1, 0]], [[0, 1]]], expression="smiling")
+    assert [item["id"] for item in result["results"]] == [2]
 
 
 def test_uploaded_reference_is_admin_scoped_and_expires(monkeypatch):

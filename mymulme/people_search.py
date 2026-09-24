@@ -22,6 +22,7 @@ class PeopleSearchRequest(BaseModel):
     page_size: int = Field(default=60, ge=1, le=200)
     query: str = Field(default="", max_length=1000)
     ocr_query: str = Field(default="", max_length=500)
+    expression: str | None = Field(default=None, max_length=50)
 
 
 class PersonCreate(BaseModel):
@@ -221,7 +222,8 @@ def create_people_router():
                 result = wb.get_searcher().people_search(references, page=request.page,
                     page_size=request.page_size, query_vec=query_vec,
                     semantic_min=0.10 if query else None,
-                    decisions=decisions, photo_filter=photo_filter)
+                    decisions=decisions, photo_filter=photo_filter,
+                    expression=request.expression)
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
             items = []
@@ -235,6 +237,7 @@ def create_people_router():
                 items.append(item)
             result.update(results=items, count=len(items), index_version=db.face_version,
                 thresholds_calibrated=False, semantic_scope="whole_photo_filter" if query else None,
+                expression_scope="matched_face_model_estimate" if request.expression else None,
                 ocr_scope="indexed_visible_text_only" if photo_filter else None,
                 source={"face_ids": request.face_ids, "person_ids": request.person_ids,
                         "uploaded_reference": bool(request.reference_token)}, mode="all_people")
