@@ -7,7 +7,7 @@
   const state = {
     view: 'library', // library, notes-filter, semantic, face, hybrid, indexing, diagnostics
     page: 1,
-    pageSize: 60,
+    pageSize: 100,
     totalPages: 1,
     totalCount: 0,
     folder: '',
@@ -50,6 +50,10 @@
     prevPageBtn: document.getElementById('prevPageBtn'),
     nextPageBtn: document.getElementById('nextPageBtn'),
     paginationBar: document.getElementById('paginationBar'),
+    bottomPeoplePager: document.getElementById('bottomPeoplePager'),
+    bottomPageIndicator: document.getElementById('bottomPageIndicator'),
+    bottomPrevPageBtn: document.getElementById('bottomPrevPageBtn'),
+    bottomNextPageBtn: document.getElementById('bottomNextPageBtn'),
     quickSearchInput: document.getElementById('quickSearchInput'),
     quickSearchClear: document.getElementById('quickSearchClear'),
     driveStatusPill: document.getElementById('driveStatusPill'),
@@ -917,6 +921,11 @@
     elements.pageIndicator.textContent = `Page ${state.page} of ${state.totalPages || 1}`;
     elements.prevPageBtn.disabled = state.page <= 1;
     elements.nextPageBtn.disabled = state.page >= state.totalPages;
+    const showBottomPager = state.peopleQuery !== null && state.totalPages > 1;
+    elements.bottomPeoplePager.hidden = !showBottomPager;
+    elements.bottomPageIndicator.textContent = `Page ${state.page} of ${state.totalPages} · ${state.totalCount.toLocaleString()} matches`;
+    elements.bottomPrevPageBtn.disabled = state.page <= 1;
+    elements.bottomNextPageBtn.disabled = state.page >= state.totalPages;
 
     if (state.search) {
       elements.viewTitle.textContent = `Search: "${state.search}"`;
@@ -1271,7 +1280,7 @@
   }
 
   async function executePeopleSearch(page = 1, query = '', ocrQuery = '', referenceToken = null) {
-    const activeToken = page > 1 ? state.peopleReferenceToken : referenceToken;
+    const activeToken = referenceToken || state.peopleReferenceToken;
     if (!activeToken && !state.selectedFaceIds.size) throw new Error('Choose at least one detected face first');
     const request = { face_ids: activeToken ? [] : [...state.selectedFaceIds],
       reference_token: activeToken, page, page_size: state.pageSize, query, ocr_query: ocrQuery };
@@ -2308,20 +2317,19 @@
       });
     });
 
-    // Pagination
-    if (elements.prevPageBtn) elements.prevPageBtn.addEventListener('click', () => {
-      if (state.page > 1) {
-        state.page--;
-        if (state.peopleQuery !== null) executePeopleSearch(state.page, state.peopleQuery, state.peopleOcrQuery || ''); else loadPhotos();
-      }
-    });
-
-    if (elements.nextPageBtn) elements.nextPageBtn.addEventListener('click', () => {
-      if (state.page < state.totalPages) {
-        state.page++;
-        if (state.peopleQuery !== null) executePeopleSearch(state.page, state.peopleQuery, state.peopleOcrQuery || ''); else loadPhotos();
-      }
-    });
+    // Both pagers use the same page transition and return to the result summary.
+    const movePage = (delta) => {
+      const nextPage = state.page + delta;
+      if (nextPage < 1 || nextPage > state.totalPages) return;
+      state.page = nextPage;
+      if (state.peopleQuery !== null) executePeopleSearch(nextPage, state.peopleQuery, state.peopleOcrQuery || '');
+      else loadPhotos();
+      elements.galleryView.scrollTop = 0;
+    };
+    elements.prevPageBtn.addEventListener('click', () => movePage(-1));
+    elements.nextPageBtn.addEventListener('click', () => movePage(1));
+    elements.bottomPrevPageBtn.addEventListener('click', () => movePage(-1));
+    elements.bottomNextPageBtn.addEventListener('click', () => movePage(1));
 
     // Quick Search Input
     if (elements.quickSearchInput) elements.quickSearchInput.addEventListener('keydown', (e) => {
@@ -2775,6 +2783,7 @@
   function switchView(viewName) {
     state.peopleQuery = null;
     state.peopleReferenceToken = null;
+    elements.bottomPeoplePager.hidden = true;
     state.view = viewName;
     state.page = 1;
     if (state.indexingTimer) {
