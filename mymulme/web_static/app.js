@@ -1284,7 +1284,7 @@
   }
 
   async function executePeopleSearch(page = 1, query = '', ocrQuery = '', referenceToken = null) {
-    const activeToken = referenceToken || state.peopleReferenceToken;
+    const activeToken = referenceToken;
     if (!activeToken && !state.selectedFaceIds.size) throw new Error('Choose at least one detected face first');
     const isHybrid = state.view === 'multi';
     const expressionSelect = document.getElementById(isHybrid ? 'hybridExpressionFilter' : 'faceExpressionFilter');
@@ -1350,7 +1350,7 @@
         clearInterval(expressionProgressTimer);
         expressionProgressTimer = null;
         elements.indexExpressionsBtn.disabled = false;
-        if (!data.error && state.peopleExpression) executePeopleSearch(1, state.peopleQuery || '', state.peopleOcrQuery || '');
+        if (!data.error && state.peopleExpression) executePeopleSearch(1, state.peopleQuery || '', state.peopleOcrQuery || '', state.peopleReferenceToken);
       }
     } catch (error) {
       clearInterval(expressionProgressTimer);
@@ -2376,7 +2376,7 @@
       const nextPage = state.page + delta;
       if (nextPage < 1 || nextPage > state.totalPages) return;
       state.page = nextPage;
-      if (state.peopleQuery !== null) executePeopleSearch(nextPage, state.peopleQuery, state.peopleOcrQuery || '');
+      if (state.peopleQuery !== null) executePeopleSearch(nextPage, state.peopleQuery, state.peopleOcrQuery || '', state.peopleReferenceToken);
       else loadPhotos();
       elements.galleryView.scrollTop = 0;
     };

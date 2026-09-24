@@ -278,11 +278,19 @@ def create_people_router():
             try:
                 searcher = wb.get_searcher()
                 first = searcher.people_search(references, page_size=200)
-                ids = [face["face_id"] for item in first["results"] for face in item["matched_faces"]]
+                photo_ids = [item["id"] for item in first["results"]]
                 for page in range(2, first["pages"] + 1):
                     result = searcher.people_search(references, page=page, page_size=200)
-                    ids.extend(face["face_id"] for item in result["results"] for face in item["matched_faces"])
-                ids = list(dict.fromkeys(ids))
+                    photo_ids.extend(item["id"] for item in result["results"])
+                # A photo can contain the selected person more than once. Index all
+                # its faces so expression filtering can evaluate each assignment.
+                ids = []
+                with db._lock:
+                    for start in range(0, len(photo_ids), 500):
+                        batch = photo_ids[start:start + 500]
+                        placeholders = ",".join("?" for _ in batch)
+                        ids.extend(row["id"] for row in db.conn.execute(
+                            f"SELECT id FROM faces WHERE photo_id IN ({placeholders}) ORDER BY id", batch))
                 with _expression_lock:
                     _expression_job["total"] = len(ids)
                 for face_id in ids:
