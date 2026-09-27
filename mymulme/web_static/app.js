@@ -822,6 +822,7 @@
   function renderPhotos(items) {
     state.currentItems = items || [];
     elements.photoGrid.innerHTML = '';
+    if (elements.galleryEmptyState) elements.galleryEmptyState.style.display = 'none';
 
     if (elements.startSlideshowLabel) {
       elements.startSlideshowLabel.textContent = `Slideshow (${state.currentItems.length} Photos)`;
@@ -841,6 +842,8 @@
       let scoreBadge = '';
       if (photo.tier) {
         scoreBadge = `<span class="card-score-badge">${escapeHtml(photo.tier === 'high_confidence' ? 'Strong similarity · review' : photo.tier === 'confirmed' ? 'Confirmed' : photo.tier === 'candidate' ? 'Nearest candidate · review' : 'Possible match')}</span>`;
+      } else if (photo.expression_label) {
+        scoreBadge = `<span class="card-score-badge">${escapeHtml(photo.expression_label)}</span>`;
       } else if (photo.score !== undefined) {
         scoreBadge = `<span class="card-score-badge">${(photo.score * 100).toFixed(1)}%</span>`;
       } else if (photo.total_score !== undefined) {
@@ -2980,7 +2983,7 @@ document.addEventListener("DOMContentLoaded", () => {
             try {
                 runHybridSearchBtn.disabled = true;
                 runHybridSearchBtn.textContent = 'Searching…';
-                if (multiModeLibraryBtn?.classList.contains('active')) {
+if (multiModeLibraryBtn?.classList.contains('active')) {
                     await window.searchSelectedPeople(1, query, ocrQuery);
                 } else if (multiFaceFileInput?.files[0]) {
                     await window.searchUploadedPerson(multiFaceFileInput.files[0], query, ocrQuery);
