@@ -790,6 +790,7 @@
   function renderPhotos(items) {
     state.currentItems = items || [];
     elements.photoGrid.innerHTML = '';
+    if (elements.galleryEmptyState) elements.galleryEmptyState.style.display = 'none';
 
     if (elements.startSlideshowLabel) {
       elements.startSlideshowLabel.textContent = `Slideshow (${state.currentItems.length} Photos)`;
@@ -807,7 +808,9 @@
       card.dataset.id = photo.id;
 
       let scoreBadge = '';
-      if (photo.score !== undefined) {
+      if (photo.expression_label) {
+        scoreBadge = `<span class="card-score-badge">${escapeHtml(photo.expression_label)}</span>`;
+      } else if (photo.score !== undefined) {
         scoreBadge = `<span class="card-score-badge">${(photo.score * 100).toFixed(1)}%</span>`;
       } else if (photo.total_score !== undefined) {
         scoreBadge = `<span class="card-score-badge">Match: ${photo.total_score.toFixed(2)}</span>`;
@@ -2972,8 +2975,8 @@ document.addEventListener("DOMContentLoaded", () => {
                 });
 
                 if (!resp.ok) {
-                    const message = await resp.text();
-                    throw new Error(message || `Search failed (${resp.status})`);
+                    const error = await resp.json().catch(() => ({}));
+                    throw new Error(error.detail || `Search failed (${resp.status})`);
                 }
 
                 const data = await resp.json();
@@ -2995,7 +2998,11 @@ document.addEventListener("DOMContentLoaded", () => {
                 const infoText = document.getElementById("searchInfoText");
                 if (infoBar) infoBar.style.display = "flex";
                 if (infoText) {
-                    if (hasFace && query) {
+                    if (data.expression === 'laughing') {
+                        infoText.textContent = `${data.results.length} likely laughing photos · checked the matched person's face · uncertain faces excluded`;
+                    } else if (data.expression === 'smiling') {
+                        infoText.textContent = `${data.results.length} likely smiling photos · checked the matched person's face`;
+                    } else if (hasFace && query) {
                         infoText.textContent = `Found ${data.results.length} photos of person matching "${query}"`;
                     } else if (query) {
                         infoText.textContent = `Found ${data.results.length} photos matching concept "${query}"`;
@@ -3008,9 +3015,12 @@ document.addEventListener("DOMContentLoaded", () => {
                 if (e.name !== 'AbortError') {
                     console.error('Hybrid search error:', e);
                     const message = e instanceof Error ? e.message : 'Hybrid search failed.';
-                    if (typeof showEmptyState === 'function') {
-                        showEmptyState('Hybrid Search Error', message);
-                    }
+                    const empty = document.getElementById('galleryEmptyState');
+                    const title = document.getElementById('emptyTitle');
+                    const detail = document.getElementById('emptyMessage');
+                    if (title) title.textContent = 'Hybrid Search Error';
+                    if (detail) detail.textContent = message;
+                    if (empty) empty.style.display = 'flex';
                 }
             } finally {
                 runHybridSearchBtn.disabled = false;

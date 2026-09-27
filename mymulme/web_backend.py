@@ -486,6 +486,13 @@ async def auth_login(req: UserLoginRequest, response: Response):
     if not user:
         raise HTTPException(status_code=401, detail="Invalid username or password.")
     totp_secret = db.admin_totp_secret(int(user["id"])) if user.get("role") == "admin" else None
+    if (
+        os.environ.get("MYMULME_PRODUCTION", "1") == "1"
+        and "pytest" not in sys.modules
+        and user.get("role") == "admin"
+        and not totp_secret
+    ):
+        raise HTTPException(status_code=403, detail="Administrator authenticator setup is required before production login.")
     if totp_secret and (not req.otp or not _valid_totp(totp_secret, req.otp)):
         raise HTTPException(status_code=401, detail="A valid administrator authenticator code is required.")
     if os.environ.get("MYMULME_PRODUCTION", "1") == "1" and "pytest" not in sys.modules and user.get("role") != "admin":
@@ -1968,6 +1975,7 @@ async def multi_search(
     face_upload: Optional[UploadFile] = File(None)
 ):
     try:
+        from .expression_search import parse_expression_query, filter_expression_candidates
         searcher = get_searcher()
         db = get_db()
         face_vec = None
@@ -2018,18 +2026,23 @@ async def multi_search(
             faces.sort(key=lambda x: float(x.get("det_score", 0)), reverse=True)
             face_vec = np.frombuffer(faces[0]["embedding"], dtype=np.float32, count=faces[0]["dim"])
             
-        query_vec = None
-        if query and query.strip():
-            query_vec = COORDINATOR.encode_text(query.strip())
+        requested_expression, scene_query = parse_expression_query(query or "")
+        if expression:
+            requested_expression = expression.casefold().strip()
+        if requested_expression and face_vec is None:
+            raise HTTPException(status_code=422, detail="Choose a person photo to search that person's expression")
+        query_vec = COORDINATOR.encode_text(scene_query) if scene_query else None
             
         res = searcher.multi_search(
             face_vec=face_vec,
             query_vec=query_vec,
-            expression=expression,
+            expression=None,
             color_target=color,
-            k=k * 3, # fetch more for duplicate grouping
+            k=min(k * 3, 200) if requested_expression else k * 3,
             weights=w_dict
         )
+        if requested_expression:
+            res = await asyncio.to_thread(filter_expression_candidates, res, db, COORDINATOR, requested_expression)
         
         # Color scoring
         if color:
@@ -2057,7 +2070,10 @@ async def multi_search(
             pid = r["photo_id"]
             row = db.photo(pid)
             item = {
+                "id": pid,
                 "photo_id": pid,
+                "filename": row["filename"],
+                "folder": row["folder"],
                 "path": str(row["path"]),
                 "width": row["width"],
                 "height": row["height"],
@@ -2067,6 +2083,8 @@ async def multi_search(
                 "duplicate_group_id": r.get("duplicate_group_id", dict(row).get("duplicate_group_id")),
                 "score": r.get("final_score", 0),
                 "matched_face": r.get("matched_face"),
+                "expression_label": r.get("expression_label"),
+                "mouth_open_ratio": r.get("mouth_open_ratio"),
                 "explain": {
                     "identity": r.get("identity_score", 0),
                     "visibility": r.get("visibility_score", 0),
@@ -2082,6 +2100,8 @@ async def multi_search(
             
         return {
             "results": output,
+            "expression": requested_expression,
+            "expression_scope": "matched_face" if requested_expression else None,
             "suppressed_duplicate_count": suppressed,
             "total_candidates_considered": len(res),
             "metadata": {
