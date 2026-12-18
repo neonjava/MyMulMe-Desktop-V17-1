@@ -43,13 +43,13 @@ All photos, metadata, semantic vectors, and face embeddings remain on the local 
 The external photo disk is mounted at:
 
 ```text
-/run/media/neonjava/neonjava
+<external-drive>
 ```
 
 The primary collection is:
 
 ```text
-/run/media/neonjava/neonjava/MyMulMe
+<external-drive>/MyMulMe
 ```
 
 ## 3. Main capabilities
@@ -209,9 +209,9 @@ CUDA core count is a hardware specification, but the program does not reserve a 
 
 | Location | Approximate size | Contents |
 |---|---:|---|
-| `/run/media/neonjava/neonjava/.mymulme-model-cache` | 4.1 GB | External Jina and InsightFace cache. |
-| `/home/neonjava/.cache/huggingface` | 47 GB | Shared Hugging Face cache, including unrelated models. |
-| `/home/neonjava/.cache/insightface` | 601 MB | Local buffalo_l model files. |
+| `<external-drive>/.mymulme-model-cache` | 4.1 GB | External Jina and InsightFace cache. |
+| `~/.cache/huggingface` | 47 GB | Shared Hugging Face cache, including unrelated models. |
+| `~/.cache/insightface` | 601 MB | Local buffalo_l model files. |
 
 Model cache selection happens when the process starts. If the drive is mounted after the server starts, photo access updates dynamically, but changing the selected model cache requires a server restart.
 
@@ -284,9 +284,9 @@ The original photographs are not copied into SQLite. A complete recovery therefo
 
 | Folder | Photos |
 |---|---:|
-| `/run/media/neonjava/neonjava/MyMulMe` | 15,347 |
-| `/run/media/neonjava/neonjava/MyMulMe/ComLot 10-06-26` | 8,674 |
-| `/home/neonjava/MyMulMe-analysis/test-photos` | 6 |
+| `<external-drive>/MyMulMe` | 15,347 |
+| `<external-drive>/MyMulMe/ComLot 10-06-26` | 8,674 |
+| `~/MyMulMe-analysis/test-photos` | 6 |
 
 Every registered photo has both semantic and face indexing completed.
 
@@ -338,7 +338,7 @@ A face-indexed photo can contain zero detected faces. This means detection compl
 Open a terminal:
 
 ```bash
-cd /home/neonjava/MyMulMe-analysis/MyMulMe_Desktop_V17_1
+cd <repo-root>
 ```
 
 Start the web application:

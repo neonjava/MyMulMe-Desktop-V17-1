@@ -99,7 +99,7 @@ class SearchEngine:
             self._face_version = db_ver if db_ver is not None else 0
             return photo_ids, X
 
-    def people_search(self, references, *, minimum=0.55, high=0.65, page=1, page_size=60, query_vec=None, semantic_min=None, decisions=None, photo_filter=None, ranked_candidates=False):
+    def people_search(self, references, *, minimum=0.42, high=0.65, page=1, page_size=60, query_vec=None, decisions=None):
         """Exact cosine threshold retrieval; one distinct detection per selected person.
 
         references is a sequence of nonempty sequences of confirmed reference vectors.
@@ -107,8 +107,6 @@ class SearchEngine:
         """
         if not references or len(references) > 8:
             raise ValueError("Select between one and eight people")
-        if ranked_candidates and len(references) != 1:
-            raise ValueError("Ranked candidates require exactly one selected person")
         if not -1 <= minimum <= high <= 1 or page < 1 or not 1 <= page_size <= 200:
             raise ValueError("Invalid thresholds or pagination")
         with self._lock:
@@ -138,8 +136,7 @@ class SearchEngine:
                     if row["id"] in choices:
                         scores[idx, person] = 1.0 if choices[row["id"]] else -np.inf
         by_photo = {}
-        floor = -1.0 if ranked_candidates else minimum
-        for idx in np.flatnonzero(valid & (scores >= floor).any(axis=1)):
+        for idx in np.flatnonzero(valid & (scores >= minimum).any(axis=1)):
             by_photo.setdefault(photo_ids[idx], []).append(int(idx))
 
         def assignment(indices, threshold):
@@ -166,9 +163,6 @@ class SearchEngine:
             tier = "high_confidence" if selected is not None else "possible"
             if selected is None:
                 selected = assignment(indices, minimum)
-            if selected is None and ranked_candidates:
-                selected = assignment(indices, -1.0)
-                tier = "candidate"
             if selected is None:
                 continue
             faces = []
@@ -190,16 +184,8 @@ class SearchEngine:
             semantic_scores = {} if semantic_matrix is None else dict(zip(semantic_ids, (semantic_matrix @ l2norm(query_vec)).tolist()))
             for result in results:
                 result["semantic_score"] = semantic_scores.get(result["id"], -1.0)
-            if semantic_min is not None:
-                results = [result for result in results if result["semantic_score"] >= semantic_min]
-        tier_order = {"confirmed": 0, "high_confidence": 1, "possible": 2, "candidate": 3}
-        if photo_filter is not None:
-            allowed = set(photo_filter([r["id"] for r in results]))
-            results = [r for r in results if r["id"] in allowed]
-        if ranked_candidates:
-            results.sort(key=lambda r: (r["tier"] != "confirmed", -r["score"], r["id"]))
-        else:
-            results.sort(key=lambda r: (tier_order[r["tier"]], -r.get("semantic_score", r["score"]), -r["score"], r["id"]))
+        tier_order = {"confirmed": 0, "high_confidence": 1, "possible": 2}
+        results.sort(key=lambda r: (tier_order[r["tier"]], -r.get("semantic_score", r["score"]), -r["score"], r["id"]))
         total = len(results)
         start = (page - 1) * page_size
         return {"results": results[start:start + page_size], "total": total, "page": page,

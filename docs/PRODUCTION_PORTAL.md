@@ -17,7 +17,7 @@
 ## First start
 
 ```bash
-cd /home/neonjava/MyMulMe-analysis/MyMulMe_Desktop_V17_1
+cd <repo-root>
 .venv/bin/pip install -r requirements-web.txt
 .venv/bin/python tools/bootstrap_admin.py
 ```

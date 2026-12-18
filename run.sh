@@ -13,7 +13,7 @@ if [ ! -f "$VENV_PYTHON" ]; then
 fi
 
 # Ensure external cache is pointed to if mounted
-EXTERNAL_CACHE="/run/media/neonjava/neonjava/.mymulme-model-cache"
+EXTERNAL_CACHE="${MYMULME_EXTERNAL_CACHE:-}"
 if [ -d "$EXTERNAL_CACHE/huggingface" ]; then
     export HF_HOME="$EXTERNAL_CACHE/huggingface"
 fi

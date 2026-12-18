@@ -70,25 +70,10 @@
     <section id="gallery" class="gallery view">
       <div class="gallery-head"><div><span class="eyebrow">Private gallery</span><h2>Your photos</h2></div><button id="logoutBtn" class="secondary small">Sign out</button></div>
       <div id="photoGrid" class="photo-grid" aria-live="polite"></div>
-      <p id="galleryCount" aria-live="polite"></p>
-      <div id="galleryError" class="notice error" role="alert" hidden></div>
-      <div class="gallery-actions"><button id="loadMorePhotos" class="primary" hidden>Load more photos</button><button id="refreshGallery" class="secondary">Refresh gallery</button></div>
       <div id="galleryEmpty" class="empty" hidden><h3>No approved matches yet</h3><p>An administrator may still be reviewing your gallery.</p></div>
-      <details id="myUploads" class="portal-uploads"><summary>My uploads</summary><p>Your uploads are separate from your matched gallery.</p><div class="gallery-actions"><button id="openUpload" class="primary">Upload a photo</button><button id="refreshUploads" class="secondary">Refresh uploads</button></div><p id="uploadSummary" aria-live="polite"></p><div id="uploadsError" class="notice error" role="alert" hidden></div><div id="uploadsGrid" class="photo-grid"></div><button id="loadMoreUploads" class="secondary" hidden>Load more uploads</button></details>
     </section>
   </main>
 
-  <dialog id="uploadDialog" aria-labelledby="uploadTitle"><button type="button" class="dialog-close" onclick="this.closest('dialog').close()" aria-label="Close upload">×</button><h2 id="uploadTitle">Upload a photo</h2><form id="portalUploadForm" class="upload-form">
-    <label>Photo<input id="uploadFile" type="file" accept="image/jpeg,image/png,image/webp" required></label>
-    <label>Event name (optional)<input id="uploadEvent" maxlength="200" placeholder="Unassigned"></label>
-    <label>Tags (optional, comma separated)<input id="uploadTags" maxlength="1000"></label>
-    <label>Notes (optional)<textarea id="uploadNotes" maxlength="5000"></textarea></label>
-    <label>Photo taken at (optional)<input id="uploadDate" type="datetime-local"></label>
-    <p>Optional location records where you upload now, not where the photo was taken. Administrators can see it.</p>
-    <label><input id="uploadLocationConsent" type="checkbox"> Include my current upload location</label>
-    <button id="captureUploadLocation" type="button" class="secondary">Get current location</button><p id="uploadLocationStatus" aria-live="polite"></p>
-    <button type="submit" class="primary">Upload photo</button><div id="uploadStatus" class="notice" role="status" hidden></div>
-  </form></dialog>
   <dialog id="privacyDialog"><button class="dialog-close" onclick="this.closest('dialog').close()">×</button><h2>Privacy by design</h2><p>MyMulMe stores an encrypted numerical face template. Registration and login captures are processed temporarily and discarded. Your private gallery contains images only; it does not expose filenames, paths, tags, scores, or identities.</p><p>Face matching can make mistakes. Uncertain logins are denied and recovered through verified email with administrator review.</p></dialog>
   <dialog id="recoveryDialog"><button class="dialog-close" onclick="this.closest('dialog').close()">×</button><h2>Recover face access</h2><p>Enter your verified email. After a new live scan, an administrator must approve your replacement face template.</p><form id="recoveryForm"><input id="recoveryEmail" type="email" required placeholder="you@example.com" style="width:100%;padding:13px;border:1px solid #ddd;border-radius:10px;margin:8px 0 14px"><button class="primary wide">Send recovery link</button><div id="recoveryStatus" class="notice" hidden></div></form></dialog>
   <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Photo viewer" hidden>

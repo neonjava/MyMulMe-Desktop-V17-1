@@ -204,42 +204,6 @@ def test_hybrid_search_contract_and_validation(isolated_app):
     assert res_noface.status_code == 400
 
 
-def test_legacy_face_and_hybrid_api_pages_all_qualifying_photos(isolated_app, monkeypatch):
-    client, db, ids, img_dir = isolated_app
-    for index in range(121):
-        photo_id = db.add_photo(str(img_dir / f"virtual_{index}.jpg"), 64, 48,
-            mtime=100 + index, mtime_ns=100000 + index, file_size=100)
-        db.save_semantic(photo_id, [1.0, 0.0, 0.0])
-        db.replace_faces(photo_id, [{"embedding": [1.0, 0.0],
-            "bbox": [10, 10, 30, 30], "det_score": .9}])
-    monkeypatch.setattr(wb.COORDINATOR, "encode_text", lambda query: np.array([1, 0, 0], dtype=np.float32))
-    face_id = db.faces_for(ids[0])[0]["id"]
-    for endpoint, payload in (
-        ("/api/search/face", {"face_id": face_id, "k": 60}),
-        ("/api/search/hybrid", {"face_id": face_id, "query": "portrait", "k": 60}),
-    ):
-        first = client.post(endpoint, json={**payload, "page": 1})
-        third = client.post(endpoint, json={**payload, "page": 3})
-        assert first.status_code == third.status_code == 200
-        assert first.json()["total"] == third.json()["total"] == 122
-        assert len(first.json()["results"]) == 60
-        assert len(third.json()["results"]) == 2
-        assert all(item["matched_faces"] for item in third.json()["results"])
-
-    monkeypatch.setattr(wb.COORDINATOR, "best_face_embedding", lambda path: np.array([1, 0], dtype=np.float32))
-    content = io.BytesIO()
-    Image.new("RGB", (32, 32), "white").save(content, "JPEG")
-    for endpoint, form in (
-        ("/api/search/face-upload", {"k": "60", "page": "3"}),
-        ("/api/search/hybrid-upload", {"k": "60", "page": "3", "query": "portrait"}),
-    ):
-        response = client.post(endpoint, data=form,
-            files={"file": ("person.jpg", content.getvalue(), "image/jpeg")})
-        assert response.status_code == 200, response.text
-        assert response.json()["total"] == 122
-        assert len(response.json()["results"]) == 2
-
-
 def test_cross_origin_protection(isolated_app):
     client, db, ids, _ = isolated_app
 

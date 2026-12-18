@@ -24,7 +24,7 @@ This directory is the current evidence-based report pack for MyMulMe Desktop & W
 ## Reproduce the current snapshot
 
 ```bash
-cd /home/neonjava/MyMulMe-analysis/MyMulMe_Desktop_V17_1
+cd <repo-root>
 ./run.sh stats
 ./run.sh test
 curl http://127.0.0.1:8000/api/status

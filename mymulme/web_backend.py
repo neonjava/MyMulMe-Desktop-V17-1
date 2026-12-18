@@ -25,7 +25,7 @@ from fastapi import Cookie, Depends, FastAPI, File, Form, Header, HTTPException,
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from PIL import Image, ImageOps
+from PIL import Image
 from pydantic import BaseModel, Field
 
 from .config import (
@@ -55,7 +55,6 @@ from .model_coordinator import COORDINATOR
 from .models import l2norm
 from .search import SearchEngine
 from .tasks import SCENE_MANAGER
-from .storage import drive_status, resolve_photo_path
 
 # Ensure required runtime directories exist
 THUMB_DIR.mkdir(parents=True, exist_ok=True)
@@ -381,7 +380,6 @@ class FaceSearchRequest(BaseModel):
     photo_id: Optional[int] = None
     face_id: Optional[int] = None
     k: int = Field(default=50, ge=1, le=200)
-    page: int = Field(default=1, ge=1)
 
 
 class HybridSearchRequest(BaseModel):
@@ -390,7 +388,6 @@ class HybridSearchRequest(BaseModel):
     face_id: Optional[int] = None
     beta: float = Field(default=1.0, ge=0.0, le=50.0)
     k: int = Field(default=50, ge=1, le=200)
-    page: int = Field(default=1, ge=1)
 
 
 class StartIndexRequest(BaseModel):
@@ -428,11 +425,11 @@ def make_thumbnail_file(source_path: str, photo_id: int) -> Optional[Path]:
     if thumb_path.exists():
         return thumb_path
     try:
-        p = resolve_photo_path(source_path)
+        p = Path(source_path)
         if not p.exists():
             return None
         with Image.open(p) as im:
-            im = ImageOps.exif_transpose(im).convert("RGB")
+            im = im.convert("RGB")
             im.thumbnail((360, 270), Image.Resampling.LANCZOS)
             im.save(thumb_path, format="JPEG", quality=85)
         return thumb_path
@@ -587,7 +584,11 @@ async def get_status():
         return {
             "app_name": APP_NAME,
             "app_version": APP_VERSION,
-            "external_drive": drive_status(),
+            "external_drive": {
+                "mounted": drive_mounted,
+                "path": str(EXTERNAL_PHOTO_DIR),
+                "cache_path": str(EXTERNAL_CACHE),
+            },
             "model_cache": {
                 "resolved_path": str(MODEL_CACHE_DIR),
                 "jina_cached": (Path.home() / ".cache" / "huggingface" / "hub" / "models--jinaai--jina-clip-v2").exists(),
@@ -607,22 +608,6 @@ async def get_status():
     return await asyncio.to_thread(_collect)
 
 
-@app.post("/api/drive/mount")
-async def mount_drive_endpoint(admin: Dict[str, Any] = Depends(require_admin)):
-    """Attempt to mount the external photo drive and return updated mount status."""
-    def _mount():
-        from .config import mount_external_drive
-        success, message = mount_external_drive()
-        return {**drive_status(), "success": success, "message": message}
-    return await asyncio.to_thread(_mount)
-
-
-@app.get("/api/drive/status")
-async def drive_status_endpoint(admin: Dict[str, Any] = Depends(require_admin)):
-    """Return current external photo drive mount status."""
-    return await asyncio.to_thread(drive_status)
-
-
 @app.get("/api/photos")
 async def list_photos(
     page: int = Query(default=1, ge=1),
@@ -631,8 +616,6 @@ async def list_photos(
     tag: Optional[str] = None,
     has_notes: Optional[bool] = None,
     search: Optional[str] = None,
-    event_name: Optional[str] = None,
-    sort: str = Query(default="date_desc", pattern="^(date_desc|date_asc|uploaded_desc)$"),
 ):
     """Retrieve paginated photos with metadata."""
     def _fetch():
@@ -644,8 +627,6 @@ async def list_photos(
             tag=tag,
             has_notes=has_notes,
             search=search,
-            event_name=event_name,
-            sort=sort,
         )
         items = []
         for r in rows:
@@ -660,10 +641,6 @@ async def list_photos(
                 "height": r["height"],
                 "file_size": r["file_size"],
                 "notes": r["notes"] or "",
-                "event_name": r["event_name"],
-                "captured_at": r["captured_at"],
-                "uploaded_at": r["uploaded_at"],
-                "date_source": r["date_source"],
                 "indexed_semantic": bool(r["indexed_semantic"]),
                 "indexed_face": bool(r["indexed_face"]),
                 "tags": tags,
@@ -767,7 +744,7 @@ async def get_photo_file(photo_id: int):
         row = db.photo(photo_id)
         if row is None:
             raise HTTPException(status_code=404, detail="Photo record not found")
-        file_path = resolve_photo_path(row["path"])
+        file_path = Path(row["path"])
         try:
             if file_path.exists() and file_path.is_file():
                 media_type = "image/jpeg"
@@ -829,32 +806,6 @@ async def search_semantic(req: SemanticSearchRequest):
     return await asyncio.to_thread(_search)
 
 
-def _person_page(face_vec, *, page: int, page_size: int, query: str = "", beta: float = 1.0):
-    """Compatibility response for the older face/hybrid APIs, without top-K truncation."""
-    query_vec = COORDINATOR.encode_text(query) if query else None
-    found = get_searcher().people_search([[face_vec]], page=page, page_size=page_size,
-        query_vec=query_vec, semantic_min=0.10 if query else None)
-    db = get_db()
-    results = []
-    for match in found["results"]:
-        photo = db.photo(match["id"])
-        if photo is None:
-            continue
-        item = {"id": match["id"], "score": round(float(match["score"]), 4),
-            "face_score": round(float(match["score"]), 4),
-            "tier": match["tier"], "matched_faces": match["matched_faces"],
-            "filename": photo["filename"], "folder": photo["folder"],
-            "notes": photo["notes"] or "", "tags": db.tags_for(match["id"]),
-            "thumb_url": f'/api/photos/{match["id"]}/thumbnail'}
-        if query:
-            item["semantic_score"] = round(float(match["semantic_score"]), 4)
-            item["total_score"] = round(float(match["semantic_score"] + beta * match["score"]), 4)
-        results.append(item)
-    return {"count": len(results), "total": found["total"], "pages": found["pages"],
-            "page": page, "page_size": page_size, "results": results,
-            "thresholds_calibrated": False, "semantic_scope": "whole_photo_filter" if query else None}
-
-
 @app.post("/api/search/face")
 async def search_face_json(req: FaceSearchRequest):
     """Face search using a face vector from an existing photo in the database."""
@@ -879,7 +830,25 @@ async def search_face_json(req: FaceSearchRequest):
         if face_vec is None:
             raise HTTPException(status_code=404, detail="No face embedding found for the specified photo_id or face_id")
 
-        return {"source": source_info, **_person_page(face_vec, page=req.page, page_size=req.k)}
+        searcher = get_searcher()
+        hits = searcher.face_search(face_vec, k=req.k * 3)
+        from mymulme.search import deduplicate_results
+        hits, _ = deduplicate_results(hits, db)
+        hits = hits[:req.k]
+        results = []
+        for pid, score in hits:
+            r = db.photo(pid)
+            if r:
+                results.append({
+                    "id": pid,
+                    "score": round(float(score), 4),
+                    "filename": r["filename"],
+                    "folder": r["folder"],
+                    "notes": r["notes"] or "",
+                    "tags": db.tags_for(pid),
+                    "thumb_url": f"/api/photos/{pid}/thumbnail",
+                })
+        return {"source": source_info, "count": len(results), "results": results}
 
     return await asyncio.to_thread(_search)
 
@@ -1135,13 +1104,10 @@ async def detect_faces_preview(file: UploadFile = File(...)):
 async def search_face_upload(
     file: UploadFile = File(...),
     k: int = Form(50),
-    page: int = Form(1),
 ):
     """Face search using an uploaded reference image with strict validation."""
     if k < 1 or k > 200:
         raise HTTPException(status_code=400, detail="Parameter k must be between 1 and 200")
-    if page < 1:
-        raise HTTPException(status_code=400, detail="Page must be positive")
 
     # Read bytes incrementally up to MAX_UPLOAD_BYTES without buffering oversized files
     chunks = []
@@ -1199,7 +1165,25 @@ async def search_face_upload(
                     )
                 raise HTTPException(status_code=422, detail=f"Face extraction failed: {err_msg}")
 
-            return _person_page(face_vec, page=page, page_size=k)
+            db = get_db()
+            searcher = get_searcher()
+            hits = searcher.face_search(face_vec, k=k)
+
+            results = []
+            for pid, score in hits:
+                r = db.photo(pid)
+                if r:
+                    results.append({
+                        "id": pid,
+                        "score": round(float(score), 4),
+                        "filename": r["filename"],
+                        "folder": r["folder"],
+                        "notes": r["notes"] or "",
+                        "tags": db.tags_for(pid),
+                        "thumb_url": f"/api/photos/{pid}/thumbnail",
+                    })
+
+            return {"count": len(results), "results": results}
         finally:
             temp_path.unlink(missing_ok=True)
 
@@ -1230,11 +1214,34 @@ async def search_hybrid(req: HybridSearchRequest):
         if face_vec is None:
             raise HTTPException(status_code=404, detail="Valid face embedding could not be resolved for hybrid search")
 
+        query_vec = COORDINATOR.encode_text(query)
+        searcher = get_searcher()
+        hits = searcher.hybrid(query_vec, face_vec, k=req.k * 3, beta=req.beta)
+        from mymulme.search import deduplicate_results
+        hits, _ = deduplicate_results(hits, db)
+        hits = hits[:req.k]
+
+        results = []
+        for pid, total, ss, fs in hits:
+            r = db.photo(pid)
+            if r:
+                results.append({
+                    "id": pid,
+                    "total_score": round(float(total), 4),
+                    "semantic_score": round(float(ss), 4),
+                    "face_score": round(float(fs), 4),
+                    "filename": r["filename"],
+                    "folder": r["folder"],
+                    "notes": r["notes"] or "",
+                    "tags": db.tags_for(pid),
+                    "thumb_url": f"/api/photos/{pid}/thumbnail",
+                })
         return {
             "query": query,
             "beta": req.beta,
             "formula": "S_final = S_semantic + beta * S_face",
-            **_person_page(face_vec, page=req.page, page_size=req.k, query=query, beta=req.beta),
+            "count": len(results),
+            "results": results,
         }
 
     return await asyncio.to_thread(_search)
@@ -1246,7 +1253,6 @@ async def search_hybrid_upload(
     query: str = Form(...),
     beta: float = Form(10.0),
     k: int = Form(100),
-    page: int = Form(1),
 ):
     """Hybrid multi-modal search combining a semantic text query and an uploaded targeted face image."""
     query = query.strip()
@@ -1254,8 +1260,6 @@ async def search_hybrid_upload(
         raise HTTPException(status_code=400, detail="Semantic query text cannot be empty")
     if k < 1 or k > 200:
         raise HTTPException(status_code=400, detail="Parameter k must be between 1 and 200")
-    if page < 1:
-        raise HTTPException(status_code=400, detail="Page must be positive")
     if beta < 0.0 or beta > 50.0:
         raise HTTPException(status_code=400, detail="Parameter beta must be between 0.0 and 50.0")
 
@@ -1314,12 +1318,39 @@ async def search_hybrid_upload(
                     )
                 raise HTTPException(status_code=422, detail=f"Target face extraction failed: {err_msg}")
 
+            # 2. Encode semantic query
+            query_vec = COORDINATOR.encode_text(query)
+
+            db = get_db()
+            searcher = get_searcher()
+            hits = searcher.hybrid(query_vec, face_vec, k=k * 3, beta=beta)
+            from mymulme.search import deduplicate_results
+            hits, _ = deduplicate_results(hits, db)
+            hits = hits[:k]
+
+            results = []
+            for pid, total, ss, fs in hits:
+                r = db.photo(pid)
+                if r:
+                    results.append({
+                        "id": pid,
+                        "total_score": round(float(total), 4),
+                        "semantic_score": round(float(ss), 4),
+                        "face_score": round(float(fs), 4),
+                        "filename": r["filename"],
+                        "folder": r["folder"],
+                        "notes": r["notes"] or "",
+                        "tags": db.tags_for(pid),
+                        "thumb_url": f"/api/photos/{pid}/thumbnail",
+                    })
+
             return {
                 "query": query,
                 "beta": beta,
                 "target_source": "upload",
                 "formula": "S_final = S_semantic + beta * S_face",
-                **_person_page(face_vec, page=page, page_size=k, query=query, beta=beta),
+                "count": len(results),
+                "results": results,
             }
         finally:
             temp_path.unlink(missing_ok=True)
@@ -1395,15 +1426,8 @@ async def bulk_remove_tag(req: BulkRemoveTagRequest):
 async def user_upload_photo(
     file: UploadFile = File(...),
     user: Dict[str, Any] = Depends(require_user),
-    metadata: str = Form("{}"),
 ):
     """Upload a personal photo, store in data/uploads/users/<user_id>, generate thumb, index, and record ownership."""
-    from .photo_metadata import PhotoMetadata, save_upload_metadata
-    from pydantic import ValidationError
-    try:
-        upload_metadata = PhotoMetadata.model_validate_json(metadata)
-    except ValidationError:
-        raise HTTPException(422, "Invalid upload metadata")
     chunks = []
     total_bytes = 0
     chunk_size = 64 * 1024
@@ -1430,26 +1454,12 @@ async def user_upload_photo(
     saved_path = user_dir / saved_name
 
     def _process_user_photo():
-        exif_date = None
         try:
             with Image.open(io.BytesIO(contents)) as im:
-                from datetime import datetime
-                raw_date = im.getexif().get(306)
-                try:
-                    raw_date = im.getexif().get_ifd(34665).get(36867) or raw_date
-                except (KeyError, TypeError, AttributeError):
-                    pass
-                if raw_date:
-                    try:
-                        exif_date = datetime.strptime(str(raw_date), "%Y:%m:%d %H:%M:%S").isoformat()
-                    except ValueError:
-                        pass
+                im.verify()
                 w, h = im.size
                 if w * h > MAX_PIXELS:
                     raise HTTPException(status_code=400, detail="Image exceeds 50 Megapixel safety limit.")
-                if im.getexif().get(274, 1) in (5, 6, 7, 8):
-                    w, h = h, w
-                im.verify()
         except HTTPException:
             raise
         except Exception as e:
@@ -1463,17 +1473,14 @@ async def user_upload_photo(
             height=h,
             file_size=len(contents),
         )
-        save_upload_metadata(db, photo_id, upload_metadata, exif_date=exif_date,
-                             content_sha256=hashlib.sha256(contents).hexdigest())
-        with db._lock:
-            db.conn.execute("UPDATE photos SET filename=? WHERE id=?", (Path(file.filename or saved_name).name, photo_id))
+        db.set_notes(photo_id, f"Uploaded by {user['username']}")
         db.link_user_photo(user["id"], photo_id)
 
         # Generate thumbnail
         thumb_path = THUMB_DIR / f"{photo_id}.jpg"
         try:
             with Image.open(saved_path) as im:
-                im = ImageOps.exif_transpose(im).convert("RGB")
+                im = im.convert("RGB")
                 im.thumbnail((360, 270), Image.Resampling.LANCZOS)
                 thumb_path.parent.mkdir(parents=True, exist_ok=True)
                 im.save(thumb_path, "JPEG", quality=85)
@@ -1929,12 +1936,6 @@ def get_indexing_progress():
 # shared authentication dependencies above exist, avoiding circular imports.
 from .production_portal import router as production_router
 app.include_router(production_router)
-from .photo_metadata import create_metadata_router
-app.include_router(create_metadata_router())
-from .people_search import create_people_router
-app.include_router(create_people_router())
-from .scene_evidence import create_scene_evidence_router
-app.include_router(create_scene_evidence_router())
 
 # Mount static files
 app.mount("/static", StaticFiles(directory=str(WEB_STATIC_DIR)), name="static")

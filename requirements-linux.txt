@@ -19,9 +19,9 @@ python-multipart>=0.0.9
 aiofiles>=23.2.0
 
 # Jina CLIP v2 Embedding Pipeline
-transformers>=4.40.0
+transformers==4.56.2
 accelerate>=0.28.0
-huggingface-hub>=0.22.0
+huggingface-hub==0.35.3
 einops>=0.7.0
 timm>=0.9.0
 safetensors>=0.4.0

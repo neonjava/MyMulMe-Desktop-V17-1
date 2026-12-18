@@ -29,7 +29,7 @@ MyMulMe supports two user interface experiences sharing the same local SQLite da
 ## 2. Linux Setup & Execution
 
 ### A. Environment Initialization
-From the repository root `/home/neonjava/MyMulMe-analysis/MyMulMe_Desktop_V17_1`:
+From the repository root `<repo-root>`:
 
 ```bash
 # 1. Create a Python virtual environment

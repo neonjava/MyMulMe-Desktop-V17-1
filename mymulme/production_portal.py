@@ -22,12 +22,12 @@ from typing import Any, Optional
 
 import numpy as np
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, field_validator
 from PIL import Image, ImageChops, ImageStat
 
-from .config import DATA_DIR, PRIVATE_GALLERY_THRESHOLD
+from .config import DATA_DIR
 from .logging_config import LOGGER
 from .model_coordinator import COORDINATOR
 from .models import l2norm
@@ -456,27 +456,23 @@ def _verify_media_token(token: str, user_id: int) -> tuple[int, str]:
 
 
 @router.get("/me/photos")
-async def my_photos(user: dict[str, Any] = Depends(_portal_user),
-                    offset: int = Query(0, ge=0), page_size: int = Query(60, ge=1, le=200)):
-    total = _db().portal_photo_count(int(user["id"]))
+async def my_photos(user: dict[str, Any] = Depends(_portal_user)):
     return {"photos": [
         {"thumbnail": f"/api/v1/media/{_media_token(user['id'], pid, 'thumb')}",
          "view": f"/api/v1/media/{_media_token(user['id'], pid, 'view')}"}
-        for pid in _db().portal_photo_ids(int(user["id"]), limit=page_size, offset=offset)
-    ], "total": total, "next_offset": offset + page_size if offset + page_size < total else None}
+        for pid in _db().portal_photo_ids(int(user["id"]))
+    ]}
 
 
 @router.get("/media/{token}")
 async def protected_media(token: str, user: dict[str, Any] = Depends(_portal_user)):
     photo_id, kind = _verify_media_token(token, int(user["id"]))
-    if not (_db().portal_has_photo(int(user["id"]), photo_id)
-            or _db().user_owns_photo(int(user["id"]), photo_id)):
+    if photo_id not in set(_db().portal_photo_ids(int(user["id"]), limit=5000)):
         raise HTTPException(403, "This photo is not in your gallery.")
     row = _db().photo(photo_id)
     if not row:
         raise HTTPException(404, "Photo unavailable.")
-    from .storage import resolve_photo_path
-    path = resolve_photo_path(row["path"])
+    path = Path(row["path"])
     if kind == "thumb":
         cached = _wb().THUMB_DIR / f"{photo_id}.jpg"
         if cached.is_file():
@@ -504,11 +500,8 @@ def _build_matches(user_id: int) -> int:
     if not profiles:
         return 0
     vector = _decrypt_embedding(profiles[0])
-    # Approval must examine every catalog photo; a fixed top-K silently hid
-    # eligible photos from the participant gallery and its media authorization.
-    photo_count = int(_db().conn.execute("SELECT COUNT(*) FROM photos").fetchone()[0])
-    hits = _wb().get_searcher().face_search(vector, k=photo_count)
-    threshold = PRIVATE_GALLERY_THRESHOLD
+    hits = _wb().get_searcher().face_search(vector, k=5000)
+    threshold = float(os.environ.get("MYMULME_GALLERY_THRESHOLD", "0.42"))
     best: dict[int, float] = {}
     for photo_id, score in hits:
         if float(score) >= threshold:

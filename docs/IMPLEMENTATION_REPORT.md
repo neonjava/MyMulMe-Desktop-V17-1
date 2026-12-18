@@ -1,6 +1,6 @@
 # MyMulMe V17.1 Implementation & Verification Report
 
-**Project Directory:** `/home/neonjava/MyMulMe-analysis/MyMulMe_Desktop_V17_1`  
+**Project Directory:** `<repo-root>`  
 **Operating Environment:** Linux Fedora 44 x86_64, Linux kernel 7.0.12, Python 3.14.5  
 **Hardware Platform:** NVIDIA GeForce RTX 4060 Laptop GPU (7.6 GB VRAM), CUDA 13.0, 24 GB RAM  
 **Production Database:** `data/mymulme.db` (983 MB SQLite database, WAL mode)  
@@ -120,9 +120,9 @@ Full test suite executed with `.venv/bin/python -m pytest tests/ -v`:
 
 ```
 ============================= test session starts ==============================
-platform linux -- Python 3.14.5, pytest-9.1.1, pluggy-1.6.0 -- /home/neonjava/MyMulMe-analysis/MyMulMe_Desktop_V17_1/.venv/bin/python
+platform linux -- Python 3.14.5, pytest-9.1.1, pluggy-1.6.0 -- <repo-root>/.venv/bin/python
 cachedir: .pytest_cache
-rootdir: /home/neonjava/MyMulMe-analysis/MyMulMe_Desktop_V17_1
+rootdir: <repo-root>
 plugins: asyncio-1.4.0, anyio-4.13.0
 asyncio: mode=Mode.STRICT, debug=False
 

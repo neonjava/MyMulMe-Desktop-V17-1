@@ -46,7 +46,7 @@
     "server_pid": 14330,
     "server_gpu_memory_mib_at_snapshot": 1866,
     "external_drive_mounted": true,
-    "external_photo_path": "/run/media/neonjava/neonjava/MyMulMe"
+    "external_photo_path": "<external-drive>/MyMulMe"
   },
   "verification": {
     "tests_passed": 26,

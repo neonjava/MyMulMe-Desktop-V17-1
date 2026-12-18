@@ -31,9 +31,9 @@ Face-indexed means face detection was attempted and stored as complete. A photo 
 
 | Folder | Photos | Semantic | Face indexed |
 |---|---:|---:|---:|
-| `/run/media/neonjava/neonjava/MyMulMe` | 15,347 | 15,347 | 15,347 |
-| `/run/media/neonjava/neonjava/MyMulMe/ComLot 10-06-26` | 8,674 | 8,674 | 8,674 |
-| `/home/neonjava/MyMulMe-analysis/test-photos` | 6 | 6 | 6 |
+| `<external-drive>/MyMulMe` | 15,347 | 15,347 | 15,347 |
+| `<external-drive>/MyMulMe/ComLot 10-06-26` | 8,674 | 8,674 | 8,674 |
+| `~/MyMulMe-analysis/test-photos` | 6 | 6 | 6 |
 
 The database reports three distinct folder strings. The second external folder is a child of the first root.
 
@@ -45,7 +45,7 @@ The database reports three distinct folder strings. The second external folder i
 | Photo-tag links | 105 |
 | Photos with notes | 1 |
 
-Tag usage: `tag-a` 100 photos; `astronaut`, `tag-b`, `gpu-demo`, `red`, and `sample-test` one photo each; `bulk-test` and `demo` currently zero photos.
+Tag usage: `lingaraju` 100 photos; `astronaut`, `dhandapani`, `gpu-demo`, `red`, and `sample-test` one photo each; `bulk-test` and `demo` currently zero photos.
 
 ## Face-density sample distribution
 

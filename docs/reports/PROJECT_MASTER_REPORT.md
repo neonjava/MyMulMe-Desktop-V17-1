@@ -18,8 +18,8 @@ Photos and embeddings stay on the machine. The web server binds to `127.0.0.1` b
 | Application version | 17.1.0 |
 | Web URL | `http://127.0.0.1:8000` |
 | Web process | PID 14330, project `.venv` Python |
-| External photo drive | Mounted at `/run/media/neonjava/neonjava` |
-| Photo collection | `/run/media/neonjava/neonjava/MyMulMe` |
+| External photo drive | Mounted at `<external-drive>` |
+| Photo collection | `<external-drive>/MyMulMe` |
 | Database | `data/mymulme.db`, integrity `ok` |
 | Photos | 24,027 |
 | Semantic indexed | 24,027 (100%) |
@@ -129,7 +129,7 @@ Indexing is explicit. A job scans supported image files, registers file state, d
 ## Start and stop
 
 ```bash
-cd /home/neonjava/MyMulMe-analysis/MyMulMe_Desktop_V17_1
+cd <repo-root>
 ./run.sh web
 ./run.sh stop-web
 ./run.sh gui
