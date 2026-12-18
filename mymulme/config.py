@@ -5,7 +5,7 @@ from pathlib import Path
 import os
 
 # Auto-detect external or environment model cache
-EXTERNAL_DRIVE_ROOT = Path("/path/to/photos")
+EXTERNAL_DRIVE_ROOT = Path(os.environ.get("MYMULME_EXTERNAL_ROOT", Path.home() / "MyMulMe-external"))
 EXTERNAL_PHOTO_DIR = EXTERNAL_DRIVE_ROOT / "MyMulMe"
 EXTERNAL_CACHE = EXTERNAL_DRIVE_ROOT / ".mymulme-model-cache"
 
